@@ -42,7 +42,7 @@ from doggies.models.transcription import (
     resolve,
     resolve_model_bundle,
 )
-from doggies.services import speech_analyzer, onnx_speech
+from doggies.services import speech_analyzer, onnx_speech, speech_models, shepherd_session_manifest
 from doggies.services.runlog import current_runlog
 from doggies.services.transcription_rules import (
     FILE_TRANSCRIBE_TIMEOUT_SEC,
@@ -211,8 +211,12 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
     try:
         if rec.model is None:
             raise ValueError
-        bundle = resolve_model_bundle(rec.model)
-        path = model_path_for_key(rec.model)
+        if speech_models.custom(rec.model):
+            loader = speech_models.entry(rec.model)["loader"]
+            path = speech_models.root(rec.model) / speech_models.source.main_file(loader)
+        else:
+            loader = resolve_model_bundle(rec.model).loader
+            path = model_path_for_key(rec.model)
         pcm, converted = await asyncio.to_thread(onnx_speech.read_pcm, audio_path)
 
         def load() -> Any:
@@ -220,7 +224,7 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
             if missing:
                 _record("file_transcription_unready", model=rec.model, reason=missing.reason)
                 raise AudioSourceUnavailable(missing.reason)
-            loaded = onnx_speech.Loaded(path, threads, loader=bundle.loader)
+            loaded = onnx_speech.Loaded(path, threads, loader=loader)
             _record(
                 "file_transcription_runtime_loaded",
                 runtime=rec.runtime,
@@ -270,6 +274,10 @@ def _onnx_speech_unready(language: str, rec: Recognizer) -> Unready | None:
     if rec.model is None:
         return Unready(f"{rec.id} にモデルの指定がありません", fetchable=False)
     try:
+        if speech_models.custom(rec.model):
+            if not speech_models.ready(rec.model, language):
+                return Unready(speech_models.RECOVERY, fetchable=False)
+            return None
         # 実行に必要なファイルは配布対象と独立に決める。
         for key in resolve_model_bundle(rec.model).files:
             require_model(
@@ -295,15 +303,35 @@ _RUNTIMES: dict[str, _Runtime] = {
 }
 
 
-def plan(language: str) -> Plan:
+def session_plan(directory: Path, language: str) -> Plan:
+    key = shepherd_session_manifest.read(directory).get("speech_model")
+    if key is None:
+        return plan(language)
+    if key and (not isinstance(key, str) or not speech_models.custom(key)):
+        raise AudioSourceUnavailable(speech_models.RECOVERY)
+    if key and key not in speech_models.registry()["items"]:
+        # 録音終了後に削除済み。新しい識別子で先行結果を全て無効化する。
+        return plan(language)
+    return plan(language, key)
+
+
+def plan(language: str, selected: str | None = None) -> Plan:
     """会議後の文字起こしの手段を、この PC でそろっているかから決める（#3169）。"""
-    return resolve(Purpose.POST_MEETING, language, lambda rec: _RUNTIMES[rec.runtime].unready(language, rec))
+    key = speech_models.selection(language) if selected is None else selected
+    return resolve(
+        Purpose.POST_MEETING, language, lambda rec: _RUNTIMES[rec.runtime].unready(language, rec), selected=key
+    )
 
 
 def required_paths(rec: Recognizer) -> list[Path | None]:
     """行が要るファイル（実行ファイル、モデル）の置き場。実行ファイルが見つからなければ ``None``。"""
     paths = [_RUNTIMES[rec.runtime].binary()]
     if rec.model is not None:
+        if speech_models.custom(rec.model):
+            try:
+                return [*paths, *speech_models.files(rec.model)]
+            except speech_models.Refused:
+                return [*paths, None]
         paths.extend(model_path_for_key(k) for k in resolve_model_bundle(rec.model).files)
     return paths
 
@@ -319,13 +347,19 @@ def timings(run: FileRun) -> tuple[dict[str, float], list[str]]:
 def in_use() -> list[dict[str, str | None]]:
     """会議の言語ごとに、この PC でいま使われる手段（そろっている先頭）とそのモデルの名前（#3172）。
 
-    desktop の設定画面が表示する（選択はさせない）。そろっている手段が無ければ ``recognizer`` は ``None``。
+    desktop の設定画面が表示する。そろっている手段が無ければ ``recognizer`` は ``None``。
     モデルを持たない手段（OS 内蔵の認識）は ``model_name`` が ``None``。
     """
     found: list[dict[str, str | None]] = []
     for language in SUPPORTED_LANGUAGES:
         chosen = plan(language).chosen
-        model = MODELS[chosen.model].name if chosen is not None and chosen.model is not None else None
+        model = None
+        if chosen and chosen.model:
+            if speech_models.custom(chosen.model):
+                row = speech_models.entry(chosen.model)
+                model = f"{row['repo']} · {row['revision'][:8]}"
+            else:
+                model = MODELS[chosen.model].name
         found.append({"language": language, "recognizer": chosen.id if chosen else None, "model_name": model})
     return found
 

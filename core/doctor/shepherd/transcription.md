@@ -41,3 +41,17 @@
   この記録が無い古い版では、`file_transcription_finalized` の直後の `post_meeting_transcription_failed`
   （`TimeoutError`）が同じ失敗で、本文ごと捨てられていた。`regenerate-minutes` で作り直せる。
 - WebRTC の `audio_recording_incomplete`（`source=webrtc`、#2693）は payload で読む。`reason=flush_failed` は退出時に未送信を送り切れなかった（`error` に理由の文面、`unsent_seconds` が欠けた末尾の長さ）。`error_type` があれば flush 自体が返らず Python 側で打ち切った（`TimeoutError` 等）ことを示し、そのときの `unsent_seconds` / `dropped_seconds` は送信口に依存しない `__shepherdAudioStatus` で回収した値（回収もできなければ無い）。`reason=chunks_dropped` は送り切れたが会議中に上限超過で捨てた分がある（`dropped_seconds`。区間は `audio_chunk_dropped` 側）。どちらも `audio-capture.json` の `incomplete` が true になる。
+
+### 高度な設定で追加したモデル（#520）
+
+- 端末の `~/.doggies/logs` 配下で `run_kind=speech-models` の実行を探し、
+  `speech_model_action` の `action`、`ok`、失敗時の `error_type` と `reason` を見る。
+  配布元の確認、取得、中止、選択、削除は独立した操作。取得だけでは選択は変わらない。
+- `file_transcription_recognizers` の `model` が `hf-` で始まる場合は追加版。
+  準備済みなら `loader` と `revision` を照合する。録音の `manifest.json` の
+  `speech_model` が空文字なら録音時に標準を選択。古い録音にこの節はない。
+  `unready` が追加版の欠損なら高度な設定で同じ版を再取得するか標準へ戻す。
+  標準の依存パックで追加モデルは復元されない。録音に固定した版が残っていて
+  壊れている場合、再開には同じ版の修復が必要。削除済みなら現在の選択で再計算する。
+- 選択中の言語をすべて標準に戻してから、処理の終了を待って削除する。
+  共有中、リンク、未知のファイルがある場合は手でフォルダごと削除しない。

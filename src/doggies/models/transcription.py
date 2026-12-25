@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 from functools import lru_cache
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -609,6 +609,8 @@ def resolve(
     purpose: Purpose,
     language: str,
     unready: Callable[[Recognizer], Unready | None] = lambda _: None,
+    *,
+    selected: str = "",
 ) -> Plan:
     """用途と言語から、試す手段の順と、外した手段・その理由を返す。
 
@@ -621,6 +623,8 @@ def resolve(
     dropped: list[Dropped] = []
     for rec in rows:
         if rec.languages is None or language in rec.languages:
+            if selected and rec.required:
+                rec = replace(rec, model=selected)
             candidates.append(rec)
         else:
             dropped.append(Dropped(rec, "language"))

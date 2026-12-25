@@ -381,7 +381,7 @@ def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: in
 
 async def _work(directory: Path, run_id: str, minutes: int, inbox: asyncio.Queue, stop: asyncio.Event) -> None:
     language, _ = shepherd_session_manifest.session_language(directory)
-    plan = await asyncio.to_thread(file_transcription.plan, language)
+    plan = await asyncio.to_thread(file_transcription.session_plan, directory, language)
     signature = candidates.fingerprint(plan)
     held = file_transcription.Held()
     start, processed = 0, 0

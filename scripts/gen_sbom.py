@@ -317,6 +317,7 @@ _LICENSE_ALIASES: dict[str, str] = {
     # pypi の `License:` フィールド / Trove classifier の綴り違い（実測。#2160）。
     "Apache 2.0": "Apache-2.0",
     "Apache License 2.0": "Apache-2.0",
+    "Apache License v2.0": "Apache-2.0",
     "3-Clause BSD License": "BSD-3-Clause",
     # `pypdfium2` の `License:` フィールドの実測値（5.13.0。#2119）。README は本体を
     # 「Apache-2.0 / BSD-3-Clause」、同梱の PDFium を BSD-style と書く。選択（OR）とは読まず、

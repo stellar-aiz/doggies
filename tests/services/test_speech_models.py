@@ -1,0 +1,214 @@
+"""#520 取得・選択・認識・削除。公開サービスや実ホームに触れない。"""
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import httpx
+import pytest
+
+from doggies.commands import speech_models as commands
+from doggies.models import transcription as stt
+from doggies.services import file_transcription as ft
+from doggies.services import shepherd_session_manifest as manifest
+from doggies.services import speech_models as models
+from doggies.services import speech_sources as source
+from doggies.services import speech_validation as validation
+
+REPO = "example/speech"
+REV = "a" * 40
+
+
+@pytest.fixture
+def catalog(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cfg = {"model_type": "nemo-conformer-tdt"}
+    files = {
+        name: (json.dumps(cfg).encode() if name == "config.json" else name.encode())
+        for name in source.names("parakeet")
+    }
+    rows = [
+        dict(rfilename="int8/" + name, size=len(value), lfs={"sha256": hashlib.sha256(value).hexdigest()})
+        for name, value in files.items()
+    ]
+    meta = {"sha": REV, "cardData": {"language": ["en"], "license": "test"}, "siblings": rows}
+
+    def handle(request):
+        if request.url.path.startswith("/api/"):
+            return httpx.Response(200, json=meta)
+        assert "/resolve/" + REV + "/int8/" in request.url.path
+        return httpx.Response(200, content=files[request.url.path.split("/")[-1]])
+
+    monkeypatch.setattr(source, "client", lambda: httpx.Client(transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(validation, "validate", lambda root, loader: None)
+    return files, meta
+
+
+def install():
+    item = source.inspect(source.HF + "/" + REPO)[0]
+    models.install(REPO, REV, item["id"], lambda done, total: None)
+    return item["id"]
+
+
+def test_language_choice_pinning_and_release(catalog, tmp_path, monkeypatch):
+    original = stt.MODELS.copy()
+    key = install()
+    assert install() == key
+    assert len(models.inventory()["rows"]) == 3
+    assert stt.MODELS == original and key not in stt.STANDARD_MODEL_IDS
+    assert len([x for v in stt.STANDARD_FILES.values() for x in v]) == 13
+    with pytest.raises(source.Refused):
+        models.choose("ja", key)
+    models.choose("en", key)
+    assert ft.plan("ja").model == stt.STANDARD_MODEL_IDS[0]
+    chosen = ft.plan("en").chosen
+    assert chosen is not None and chosen.model == key
+    assert len(ft.required_paths(chosen)) == 5
+    name = next(x for x in ft.in_use() if x["language"] == "en")["model_name"]
+    assert name and REPO in name
+    with pytest.raises(source.Refused):
+        models.remove(key)
+    manifest.update(tmp_path, speech_model=key)
+    with models.lease(key), models.lease(key):
+        models.choose("en", "")
+        assert ft.session_plan(tmp_path, "en").model == key
+        assert ft.plan("en").model == stt.STANDARD_MODEL_IDS[1]
+        with pytest.raises(source.Refused, match="認識中"):
+            models.remove(key)
+    models.remove(key)
+    assert not models.root(key).exists()
+    assert ft.session_plan(tmp_path, "en").model == stt.STANDARD_MODEL_IDS[1]
+
+
+def test_shared(catalog):
+    catalog[1]["cardData"]["language"].append("ja")
+    key = install()
+    for lang in ("ja", "en"):
+        models.choose(lang, key)
+    models.choose("ja", "")
+    with pytest.raises(source.Refused):
+        models.remove(key)
+    assert models.selection("en") == key
+    assert len(models.inventory()["rows"]) == 3
+
+
+def test_corruption_repair_and_failures(catalog, monkeypatch):
+    key = install()
+    models.choose("en", key)
+    path = models.files(key)[-1]
+    original = path.read_bytes()
+    path.write_bytes(b"!" * len(original))
+    plan = ft.plan("en")
+    assert not plan.chosen and "再取得" in plan.unready[0][1].reason
+    assert not plan.unready[0][1].fetchable
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "disk_usage", lambda path: type("Disk", (), {"free": 0})())
+        with pytest.raises(source.Refused, match="空き容量"):
+            install()
+    catalog[0][path.name] = b"!" * len(original)
+    with pytest.raises(source.Refused, match="照合"):
+        install()
+    catalog[0][path.name] = original
+    assert models.selection("en") == key
+    assert install() == key and path.read_bytes() == original
+    path.unlink()
+    assert not models.inventory()["rows"][-1]["ready"]
+    models.choose("en", "")
+    models.remove(key)
+
+
+def test_cancel_disconnect_failure(catalog, monkeypatch):
+    item = source.inspect(REPO)[0]
+    token = "c" * 32
+    commands._dispatch("cancel", {"token": token})
+    with pytest.raises(source.Refused, match="中止"):
+        commands._install({**item, "token": token})
+    assert not models.cancel_path(token).exists()
+
+    def fail(*args):
+        raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(source, "download", fail)
+    with pytest.raises(httpx.ReadTimeout):
+        install()
+    assert not models.registry()["items"]
+    assert not list(models.root(item["id"]).parent.iterdir())
+
+
+def test_delete_scope(catalog, tmp_path):
+    key = install()
+    for forbidden in [*stt.STANDARD_MODEL_IDS, "../x", "hf-../"]:
+        with pytest.raises(source.Refused):
+            models.remove(forbidden)
+    unrelated = models.root(key) / "other"
+    unrelated.write_text("keep")
+    with pytest.raises(source.Refused):
+        models.remove(key)
+    assert unrelated.is_file()
+    unrelated.unlink()
+    target = tmp_path / "external"
+    target.write_text("keep")
+    path = models.files(key)[0]
+    path.unlink()
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("リンク作成権限なし")
+    assert not models.ready(key, "en")
+    with pytest.raises(source.Refused):
+        models.remove(key)
+    assert target.read_text() == "keep"
+
+
+def test_legacy_digest(catalog, monkeypatch):
+    monkeypatch.setattr(models, "OLD_SIZE", 3)
+    monkeypatch.setattr(models, "OLD_SHA", hashlib.sha256(b"old").hexdigest())
+    for key, path in models.old_paths().items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"bad")
+        with pytest.raises(source.Refused):
+            models.remove(key)
+        path.write_bytes(b"old")
+        assert models.inventory()["rows"][-1]["kind"] == "old"
+        models.remove(key)
+        assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://huggingface.co/a/b", "https://example.com/x/y", "a/b?token=secret", "a/../b", "a/b/tree/main", "a/b%20"],
+)
+def test_only_repository(url):
+    with pytest.raises(source.Refused):
+        source.inspect(url)
+    with pytest.raises(source.Refused):
+        source.check_host(httpx.Request("GET", "https://huggingface.co.example.com/m"))
+
+
+def test_missing_and_version(catalog):
+    files, meta = catalog
+    with pytest.raises(source.Refused, match="公開版"):
+        source.inspect(REPO, "b" * 40)
+    meta["siblings"].pop()
+    with pytest.raises(source.Refused, match="揃っていません"):
+        source.inspect(REPO)
+    meta["cardData"] = {}
+    with pytest.raises(source.Refused, match="言語"):
+        source.inspect(REPO)
+
+
+def test_unsafe_tensor_before_loading(tmp_path):
+    import onnx
+
+    graph = onnx.ModelProto()
+    tensor = graph.graph.node.add().attribute.add().t
+    tensor.data_location = onnx.TensorProto.EXTERNAL
+    tensor.external_data.add(key="location", value="../outside")
+    path = tmp_path / "encoder.onnx"
+    path.write_bytes(graph.SerializeToString())
+    with pytest.raises(source.Refused, match="外部重み"):
+        validation._graph(path, 10)
+    path.write_bytes(onnx.ModelProto().SerializeToString())
+    with pytest.raises(source.Refused, match="入出力"):
+        validation._graph(path, 10)
