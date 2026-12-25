@@ -1,6 +1,6 @@
 """会議録音の区間別転写・再開・最終稿確定。ライブ転写は入力の代替に限る。
 
-doggies の処理の中に読み込む手段（transcribe.cpp。#3170）は、落ちると doggies ごと落ちる。区間を処理する前に
+doggies の処理の中に読み込む手段（ONNX Runtime）は、落ちると doggies ごと落ちる。区間を処理する前に
 「この区間を、この手段で始めた」という印を区間の結果と同じ場所に残し、試し終われば消す。次に動いたとき、
 結果が無いのに印だけが残っている区間は「前回その手段が終わらなかった」（落ちたか、外から止められた）と
 みなし、その区間だけ、その手段を飛ばして表の次の手段で処理する。印はその区間の結果を保存したときに消す。
@@ -51,6 +51,7 @@ ProgressCallback = Callable[[dict[str, Any]], None]
 class TranscriptionResult:
     text: str
     complete: bool
+    incomplete_ranges: tuple[str, ...] = ()
 
 
 def _event(name: str, *, level: str = "info", **data: object) -> None:
@@ -589,7 +590,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
     identity_s = round(time.time() - began, 3)
     work = audio.parent / "transcription" / identity
     work.mkdir(parents=True, exist_ok=True)
-    # 処理の中に読み込んだもの（transcribe.cpp のモデル）は、録音 1 本の間だけ持ち、最後に閉じる（#3170）。
+    # 処理の中に読み込んだもの（ONNX のモデル）は、録音 1 本の間だけ持ち、最後に閉じる（#3170）。
     held = file_transcription.Held()
     candidates = shepherd_transcription_candidates.Candidates(audio.parent, plan)
     unfinished = _unfinished(work, identity, plan)
@@ -599,6 +600,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
         except (wave.Error, EOFError):
             # 外部取り込みの圧縮音声は既存providerへそのまま渡す。
             return await _transcribe_whole(audio, work, plan, held, unfinished)
+        incomplete_ranges: list[str] = []
         parts: list[str] = []
         complete = True
         session = audio.parent.name
@@ -672,6 +674,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
                 if not whole:
                     # 片側だけ認識できた本文は、保存せずこの回の材料にだけ入れる（録音全体は未完のまま。#3507）。
                     complete = False
+                    incomplete_ranges.append(f"{start / rate_hz:.2f}〜{end / rate_hz:.2f}秒")
                 if part.strip():
                     parts.append(part.strip())
         text = _capture_notice(audio, "\n".join(parts))
@@ -700,7 +703,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
             seconds_per_audio_second=tally.rate(),
             **metrics.cpu_counts(),
         )
-        return TranscriptionResult(text, complete)
+        return TranscriptionResult(text, complete, tuple(incomplete_ranges))
     finally:
         held.close()
 

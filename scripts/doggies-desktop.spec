@@ -201,16 +201,7 @@ for _required in (_codex_cli_dir / codex_cli_bin.PACKAGE_METADATA_FILENAME, _cod
     if _required.resolve() not in _codex_cli_collected:
         raise SystemExit(f"doggies-desktop.spec: Codex CLI の同梱物を集められない: {_required}")
 
-# 会議後の文字起こしの実行基盤 transcribe.cpp（#3170）。doggies の処理の中に読み込む。
-# 実体（native の部品）は `transcribe-cpp-native` が entry point（`transcribe_cpp.native`）で名乗り出て、
-# `transcribe_cpp` が版と ABI を照合してから読み込む。frozen でもこの仕組みが働くよう、
-# - 両方の dist-info（entry point と版）を `copy_metadata` で同梱する
-# - native の部品を `transcribe_cpp_native/_native/` の配置のまま同梱する（descriptor がこの場所を返す）
-# - entry point からしか import されない `transcribe_cpp_native` を hiddenimports に足す
-# GPU の部品は使わない（CPU に限る）。外せるものは下の a.binaries の絞り込みで外す。
-TRANSCRIBE_CPP_DISTRIBUTIONS = ("transcribe-cpp", "transcribe-cpp-native")
-transcribe_cpp_datas = [entry for dist in TRANSCRIBE_CPP_DISTRIBUTIONS for entry in copy_metadata(dist)]
-transcribe_cpp_binaries = collect_dynamic_libs("transcribe_cpp_native")
+
 
 # #2076: `doggies` パッケージ自身が同梱するデータファイル。PyInstaller は **Python 以外の
 # パッケージ同梱物を自動収集しない**ため、宣言しないと frozen ビルドから丸ごと消える。
@@ -232,7 +223,7 @@ package_datas = collect_data_files("doggies", includes=PACKAGE_DATA_INCLUDES)
 a = Analysis(
     [str(REPO_ROOT / "scripts" / "_doggies_entrypoint.py")],
     pathex=[str(REPO_ROOT / "src")],
-    binaries=[*transcribe_cpp_binaries],
+    binaries=collect_dynamic_libs("onnxruntime"),
     datas=[
         (str(CORE_DIR), "core"),
         (str(CLAUDE_SDK_DIR / "_bundled" / BUNDLED_CLI_NAME), "claude_agent_sdk/_bundled"),
@@ -252,13 +243,15 @@ a = Analysis(
         *rhodopsin_datas,
         *analysis_runtime_datas,
         *codex_cli_bin_datas,
-        *transcribe_cpp_datas,
+        *copy_metadata("onnxruntime"),
+        *copy_metadata("onnx-asr"),
+        *collect_data_files("onnx_asr", includes=["preprocessors/data/fbanks.npz", "preprocessors/data/resample_*_16.onnx"]),
         *package_datas,
     ],
     hiddenimports=[
         *analysis_runtime_hiddenimports,
         *CONNECTOR_RUNTIME_MODULES,
-        "transcribe_cpp_native",
+        "onnxruntime",
     ],
     hookspath=[],
     hooksconfig={},
@@ -292,13 +285,6 @@ a = Analysis(
 # Steinberg の ASIO SDK を含み、MIT の PortAudio とライセンスが異なる。sounddevice は
 # SD_ENABLE_ASIO を立てない限り素の版しか読まず、doggies は立てないので同梱しない（憲章 3）。
 a.binaries = [entry for entry in a.binaries if not Path(entry[0]).name.endswith("-asio.dll")]
-# transcribe.cpp（#3170）の GPU の部品。Windows の `ggml-vulkan.dll`（約 44 MB）と Linux の
-# `libggml-vulkan.so` は、後から読み込まれる部品で、どの DLL / so からも静的に参照されていない
-# （PE / ELF の import 表で確認）。doggies は CPU に限って使う（`services/transcribe_cpp.py`）ので
-# 同梱しない。macOS の `libggml-metal.dylib` は本体が直接リンクしているので外せない（読み込むが
-# 初期化はさせない）。
-TRANSCRIBE_CPP_GPU_MODULES = {"ggml-vulkan.dll", "libggml-vulkan.so"}
-a.binaries = [entry for entry in a.binaries if Path(entry[0]).name not in TRANSCRIBE_CPP_GPU_MODULES]
 pyz = PYZ(a.pure)
 
 exe = EXE(

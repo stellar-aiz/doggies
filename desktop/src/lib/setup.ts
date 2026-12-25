@@ -55,7 +55,7 @@ export function isPackPluginAsset(asset: string): boolean {
 
 /** 文字起こしのモデルのアセットか（`{形式}:{キー}`。Core の `shepherd/setup.STT_MODEL_ASSET_PREFIXES`）。 */
 export function isModelAsset(asset: string): boolean {
-  return asset.startsWith('ggml:') || asset.startsWith('gguf:')
+  return asset.startsWith('ggml:') || asset.startsWith('onnx:')
 }
 
 /**

@@ -26,7 +26,7 @@ from tests.link_fixtures import make_dir_link
 from tests.plugin_fixtures import V2_MANIFEST, plugins_root, write_manifest, write_plugin_v2
 
 CONTENT = b"fake-qwen3-asr-model"
-KEY = "qwen3-asr-0.6b"
+KEY = next(name for name, model in MODELS.items() if model.file.endswith("/encoder.onnx"))
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +40,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def fake_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    model = dataclasses.replace(MODELS[KEY], size=len(CONTENT), sha256=hashlib.sha256(CONTENT).hexdigest())
+    model = dataclasses.replace(
+        MODELS[KEY], file="encoder.onnx", size=len(CONTENT), sha256=hashlib.sha256(CONTENT).hexdigest()
+    )
+    monkeypatch.setattr(shepherd_setup, "resolve_model_keys", lambda: [KEY])
     monkeypatch.setitem(MODELS, KEY, model)
     dest_dir = tmp_path / "models-dir"
     monkeypatch.setattr(shepherd_setup, "model_dir", lambda: dest_dir)
@@ -83,7 +86,7 @@ def test_installs_models_then_plugin_as_pack(tmp_path: Path, home: Path, fake_mo
     assert (fake_model / MODELS[KEY].file).read_bytes() == CONTENT
     completed = events[-1]
     assert completed["event"] == "setup_completed"
-    assert completed["payload"]["succeeded"] == [f"gguf:{KEY}", "plugin:duediligence@0.2.0"]
+    assert completed["payload"]["succeeded"] == [f"onnx:{KEY}", "plugin:duediligence@0.2.0"]
 
     [item] = _plugin_list()
     assert (item["name"], item["status"], item["kind"], item["version"]) == (
@@ -220,7 +223,7 @@ def test_invalid_manifest_writes_nothing(tmp_path: Path, home: Path) -> None:
     summary = json.loads(
         (sorted((home / ".doggies" / "logs" / "deps").glob("*-pack*"))[-1] / "summary.json").read_text(encoding="utf-8")
     )
-    assert summary["succeeded_assets"] == [f"gguf:{KEY}"]
+    assert summary["succeeded_assets"] == [f"onnx:{KEY}"]
     assert summary["failed_assets"] == ["plugin:duediligence@0.2.0"]
 
 
@@ -253,7 +256,7 @@ def test_pack_without_plugins_installs_models_only(tmp_path: Path, home: Path, f
     """AC-5: ``plugins/`` が無ければ、今と同じくモデルだけを入れて成功する。 # [LOGIC]"""
     code, events = _ensure(_pack(tmp_path, version=None))
     assert code == 0
-    assert events[-1]["payload"] == {"succeeded": [f"gguf:{KEY}"], "failed": []}
+    assert events[-1]["payload"] == {"succeeded": [f"onnx:{KEY}"], "failed": []}
     assert not plugins_root(home).exists()
     started = next(e for e in _runlog_events() if e["event"] == "setup_pack_started")
     assert started["payload"]["plugins"] == []
@@ -419,7 +422,7 @@ def test_files_directly_under_plugins_are_skipped_and_recorded(tmp_path: Path, h
 
     code, events = _ensure(pack)
     assert code == 0, events
-    assert events[-1]["payload"]["succeeded"] == [f"gguf:{KEY}", "plugin:duediligence@0.2.0"]
+    assert events[-1]["payload"]["succeeded"] == [f"onnx:{KEY}", "plugin:duediligence@0.2.0"]
     started = next(e for e in _runlog_events() if e["event"] == "setup_pack_started")["payload"]
     assert [p["name"] for p in started["plugins"]] == ["duediligence"]
     assert started["plugins_skipped"] == [".DS_Store", ".hidden", "README.md", "Thumbs.db", "desktop.ini"]
@@ -449,7 +452,7 @@ def test_one_failing_plugin_does_not_stop_the_others(tmp_path: Path, home: Path)
     code, events = _ensure(pack)
     assert code == 1
     assert events[-1]["payload"] == {
-        "succeeded": [f"gguf:{KEY}", "plugin:duediligence@0.2.0", "plugin:zzz@2.0.0"],
+        "succeeded": [f"onnx:{KEY}", "plugin:duediligence@0.2.0", "plugin:zzz@2.0.0"],
         "failed": ["plugin:aaa@1.0.0"],
     }
     assert sorted((item["name"], item["kind"]) for item in _plugin_list()) == [

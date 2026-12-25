@@ -32,7 +32,19 @@ class TestModelCatalogSizes:
         "medium": 1_533_763_059,
         "medium-q5_0": 539_212_467,  # 2026-11-04 の API 実測（#2993）
         "large-v3": 3_095_033_483,
-        "qwen3-asr-0.6b": 645_356_192,  # 2026-11-14 の API 実測（#3172）
+        "haas-ja-v1.5-int8-config.json": 829,
+        "haas-ja-v1.5-int8-decoder_joint.onnx": 7893705,
+        "haas-ja-v1.5-int8-decoder_step.onnx": 25046229,
+        "haas-ja-v1.5-int8": 1046376,
+        "haas-ja-v1.5-int8-encoder_weights.bin": 655100928,
+        "haas-ja-v1.5-int8-mel_filterbank.f32": 131584,
+        "haas-ja-v1.5-int8-mel_window.f32": 1600,
+        "haas-ja-v1.5-int8-tokenizer.json": 405686,
+        "haas-ja-v1.5-int8-vocab.json": 23661,
+        "parakeet-tdt-0.6b-v2-int8-config.json": 221,
+        "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx": 9716793,
+        "parakeet-tdt-0.6b-v2-int8": 636386400,
+        "parakeet-tdt-0.6b-v2-int8-vocab.txt": 9384,
     }
 
     def test_every_catalog_entry_pins_its_size(self):
@@ -42,7 +54,7 @@ class TestModelCatalogSizes:
     def test_catalog_covers_all_model_keys(self):
         """MODEL_KEYS は whisper.cpp 用（ggml）のモデルと一致し、MODELS は size 漏れが無い。 # [LOGIC]
 
-        Qwen3-ASR（gguf）は設定で選ぶモデルではないので MODEL_KEYS に入らない（#3172）。
+        標準モデル（onnx）は設定で選ぶモデルではないので MODEL_KEYS に入らない（#3172）。
         """
         assert set(MODEL_KEYS) == {key for key, model in MODELS.items() if model.format == "ggml"}
         assert set(MODELS) == set(self.EXPECTED)

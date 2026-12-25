@@ -6,11 +6,7 @@
 区間分割・再開・成果物の確定は shepherd_transcription が担当する。
 
 どの手段をどの順で試すかは表（``models/transcription.py``）と口（``resolve``）が決める（#3169）。
-いまの順位は **OS ネイティブ STT > Qwen3-ASR**（#3172。whisper-cli の行は #3176 で外した）:
-
-1. ``doggies-speech``（Apple SpeechAnalyzer, macOS 26+）
-2. ``transcribe-cpp:qwen3-asr-0.6b``（transcribe.cpp。Windows ではこれが既定。日本語も英語も扱う）
-
+言語別の標準モデルで認識し、非無音の失敗部分だけ分割して再試行する。
 ここが受け持つのは、手段ごとの実行基盤の差し込み（``_RUNTIMES``）と、そろっているかの確認。
 doggies の処理の中に読み込む実行基盤（``in_process``）は、録音 1 本の間モデルを持ち続け（:class:`Held`）、
 試す間を呼び出し側の「始めた印」で囲む（``attempt``）。
@@ -25,6 +21,8 @@ import contextlib
 import dataclasses
 import logging
 import time
+import tempfile
+import wave
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -35,6 +33,7 @@ from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, to_bcp47
 from doggies.models.transcription import (
     MODELS,
+    STANDARD_FILES,
     FileRun,
     Plan,
     Purpose,
@@ -43,7 +42,7 @@ from doggies.models.transcription import (
     model_path_for_key,
     resolve,
 )
-from doggies.services import speech_analyzer, transcribe_cpp
+from doggies.services import speech_analyzer, onnx_speech
 from doggies.services.runlog import current_runlog
 from doggies.services.transcription_rules import (
     FILE_TRANSCRIBE_TIMEOUT_SEC,
@@ -51,7 +50,6 @@ from doggies.services.transcription_rules import (
     file_body,
     file_threads,
     require_model,
-    strip_special_tokens,
 )
 
 log = logging.getLogger(__name__)
@@ -95,7 +93,16 @@ class Held:
     def close(self) -> None:
         items, self._items, self._errors = list(self._items.values()), {}, {}
         for item in items:
-            item.close()
+            try:
+                item.close()
+            except Exception as exc:
+                _record(
+                    "file_transcription_cleanup_failed",
+                    level="warn",
+                    target="model",
+                    error_type=type(exc).__name__,
+                    errno=getattr(exc, "errno", None),
+                )
 
 
 @dataclass(frozen=True)
@@ -122,180 +129,130 @@ async def _run_speech(audio_path: Path, language: str, rec: Recognizer, held: He
     return FileRun(text or None, "doggies-speech")
 
 
-def _load_transcribe_cpp(rec: Recognizer, model_path: Path) -> transcribe_cpp.Loaded:
-    """モデルを読み込み、読み込んだことを 1 回だけ残す（録音 1 本につき 1 回。doctor が読む）。"""
-    loaded = transcribe_cpp.Loaded(model_path, threads=file_threads())
+async def _decode(loaded: Any, pcm: Any, offset: int) -> str | None:
+    if not len(pcm):
+        return None
+    if not pcm.any():
+        return ""
+    try:
+        async with asyncio.timeout(FILE_TRANSCRIBE_TIMEOUT_SEC):
+            text = file_body(await asyncio.to_thread(loaded.run, pcm) or "")
+        reason = "ok" if text else "empty"
+    except Exception as exc:
+        text = None
+        reason = type(exc).__name__
     _record(
-        "file_transcription_runtime_loaded",
-        runtime=transcribe_cpp.RUNTIME,
-        recognizer=rec.id,
-        model=rec.model,
-        model_file=model_path.name,
-        version=loaded.version,
-        provider=loaded.provider,
-        backends=loaded.backends,
-        threads=loaded.threads,
-        priority=loaded.priority,
-        import_s=loaded.import_s,
-        load_s=loaded.load_s,
-        arch=loaded.arch,
-        variant=loaded.variant,
-        log_file=loaded.log_path.name if loaded.log_path else None,
+        "file_transcription_decode",
+        engine=onnx_speech.RUNTIME,
+        start_sample=offset,
+        end_sample=offset + len(pcm),
+        reason=reason,
     )
-    return loaded
+    return text
 
 
-async def _transcribe_cpp_interval(
-    loaded: transcribe_cpp.Loaded, pcm: Any, language: str, rec: Recognizer, interval: str, tokens: dict[str, Any]
-) -> _Interval:
-    """1区間の本文を返す。Qwenの反復だけ一度二分し、両側が有効なときだけ区間の本文にする（#3306）。
+async def _rescue(path: Path, language: str, pcm: Any, offset: int) -> str | None:
+    """音声を project 内の一時ファイルに限定し、導入済みの同言語だけに渡す。"""
+    if not speech_analyzer.is_available():
+        return None
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        part = Path(directory) / "retry.wav"
+        with wave.open(str(part), "wb") as out:
+            out.setparams((1, 2, 16000, 0, "NONE", ""))
+            out.writeframes((pcm * 32768).clip(-32768, 32767).astype("<i2").tobytes())
+        text = await speech_analyzer.transcribe_audio(part, to_bcp47(language), timeout=FILE_TRANSCRIBE_TIMEOUT_SEC)
+        _record(
+            "file_transcription_rescue",
+            engine="doggies-speech",
+            start_sample=offset,
+            end_sample=offset + len(pcm),
+            ok=bool(text),
+        )
+        return file_body(text or "")
 
-    小区間はメモリ内の試行に限り、保存・進捗・再開の単位にしない。時間予算も元の1区間で共有する。
-    救済した区間のnative内訳は初回失敗分が欠けるため返さず、未取得として扱う。
-    片側が失敗してももう片側を試し、片側だけ成功したら本文なし・``partial`` と失敗した側の理由を返す（#3507）。
-    取消はもう片側を試さず上げる。
-    """
-    deadline = time.monotonic() + FILE_TRANSCRIBE_TIMEOUT_SEC
 
-    async def attempt(start: int, end: int, number: int) -> tuple[str, dict[str, float]]:
-        began = time.monotonic()
-        fields: dict[str, Any] = {}
-        try:
-            remaining = deadline - began
-            if remaining <= 0:
-                raise TimeoutError("区間の認識時間上限に達しました")
-            text, timings, _ = await transcribe_cpp.transcribe(loaded, pcm[start:end], language, timeout=remaining)
-            text, removed, dropped = strip_special_tokens(text)
-            tokens["removed_tokens"].extend(removed)
-            tokens["dropped_chars"] += dropped
-            body = file_body(text)
-            if not body:
-                raise ValueError("転写結果が空でした")
-            fields.update(ok=True, timings_ms=timings, chars=len(body))
-            return body, timings
-        except BaseException as exc:
-            fields.update(ok=False, error_type=type(exc).__name__)
-            raise
-        finally:
+async def _recognize_pcm(path: Path, language: str, loaded: Any, pcm: Any) -> tuple[str | None, str | None]:
+    text = await _decode(loaded, pcm, 0)
+    if text is not None:
+        return text, None
+    middle = len(pcm) // 2
+    if not middle:
+        return None, None
+    parts = []
+    failed = False
+    for start, end in ((0, middle), (middle, len(pcm))):
+        segment = pcm[start:end]
+        part = await _decode(loaded, segment, start)
+        if part is None:
+            try:
+                part = await _rescue(path, language, segment, start)
+            except Exception as exc:
+                _record("file_transcription_rescue_failed", error_type=type(exc).__name__)
+        if part is None:
+            failed = True
             _record(
-                "file_transcription_attempt",
-                engine=transcribe_cpp.RUNTIME,
-                recognizer=rec.id,
-                interval=interval,
-                attempt=number,
+                "file_transcription_gap",
+                level="error",
                 start_sample=start,
                 end_sample=end,
-                elapsed_s=round(time.monotonic() - began, 3),
-                **fields,
+                interval=path.stem if path.stem.replace("-", "").isdigit() else "whole",
             )
-
-    try:
-        return _Interval(*await attempt(0, len(pcm), 1))
-    except loaded.repetition_error:
-        middle = len(pcm) // 2
-        if rec.model != "qwen3-asr-0.6b" or not 0 < middle < len(pcm):
-            raise
-        tokens["recovery_attempted"] = True
-    left = await _settle(attempt(0, middle, 2))
-    right = await _settle(attempt(middle, len(pcm), 3))
-    if isinstance(left, str) and isinstance(right, str):
-        tokens["recovered"] = True
-        return _Interval(f"{left}\n{right}", {})
-    if isinstance(left, Exception) and isinstance(right, Exception):
-        raise left
-    if isinstance(left, str):
-        side, partial, cause = "first_half", left, right
-    else:
-        side, partial, cause = "second_half", str(right), left
-    tokens.update(partial=side, partial_chars=len(partial))
-    return _Interval(None, {}, partial=partial, cause=cause if isinstance(cause, Exception) else None)
+        elif part:
+            parts.append(part)
+    body = (" " if language == "en" else "").join(parts)
+    return (None, body or None) if failed else (body, None)
 
 
-@dataclass(frozen=True)
-class _Interval:
-    """1区間の認識の結果。``body`` が ``None`` なら、救済で片側だけ認識できた（#3507）。"""
-
-    body: str | None
-    timings: dict[str, float]
-    partial: str | None = None
-    cause: Exception | None = None
-    """認識できなかった側の理由（``body`` が ``None`` のとき）。"""
-
-
-async def _settle(trial: Awaitable[tuple[str, dict[str, float]]]) -> str | Exception:
-    """片側の試行の本文か、失敗した理由。もう片側を試してから決めるため、ここでは上げない（取消は上げる）。"""
-    try:
-        return (await trial)[0]
-    except Exception as exc:  # noqa: BLE001 — 理由は試行の記録に残っている
-        return exc
-
-
-async def _run_transcribe_cpp(audio_path: Path, language: str, rec: Recognizer, held: Held) -> FileRun:
-    """transcribe.cpp で 1 区間を転写する。読み込みは録音 1 本につき 1 回（``held``）。
-
-    例外は外へ出さず、どこで（``phase``）何が起きたかを残して本文 ``None`` を返す（表の次の手段へ進む）。
-    止める合図（``CancelledError``）だけは上げる。
-    """
+async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, held: Held) -> FileRun:
+    threads = min(4, file_threads())
+    start = time.monotonic()
+    cpu = time.process_time()
     phase = "read_audio"
-    loaded: transcribe_cpp.Loaded | None = None
-    # 本文から取り除いた特殊トークンの名前と、終わりの目印の後ろで捨てた文字数（#3172。中身は残さない）。
-    tokens: dict[str, Any] = {"removed_tokens": [], "dropped_chars": 0}
-    # 16 kHz・mono に直して渡したときの元の形式と、直すのにかかった時間（#3215。直していなければ None）。
-    converted: dict[str, Any] | None = None
-    cpu_started: float | None = None
-    partial: str | None = None
     try:
-        pcm, converted = await asyncio.to_thread(transcribe_cpp.read_pcm, audio_path)
-        phase = "load"
         if rec.model is None:
-            raise ValueError(f"{rec.id} にモデルの指定がありません")
-        model_path = model_path_for_key(rec.model)
-        loaded = await held.get(f"{rec.runtime}:{model_path}", lambda: _load_transcribe_cpp(rec, model_path))
-        phase = "run"
-        cpu_started = time.process_time()
-        result = await _transcribe_cpp_interval(loaded, pcm, language, rec, audio_path.stem, tokens)
-        if result.body is None:
-            # 片側だけ認識できた。区間は失敗として、認識できなかった側の理由を残す（#3507）。
-            partial = result.partial
-            raise result.cause or RuntimeError("救済で片側だけ認識できました")
-        body, timings = result.body, result.timings
-    except Exception as e:  # noqa: BLE001 — adapter 境界。post-meeting をクラッシュさせない
+            raise ValueError
+        path = model_path_for_key(rec.model)
+        pcm, converted = await asyncio.to_thread(onnx_speech.read_pcm, audio_path)
+
+        def load() -> Any:
+            missing = _onnx_speech_unready(language, rec)
+            if missing:
+                _record("file_transcription_unready", model=rec.model, reason=missing.reason)
+                raise AudioSourceUnavailable(missing.reason)
+            loaded = onnx_speech.Loaded(path, threads)
+            _record(
+                "file_transcription_runtime_loaded",
+                runtime=rec.runtime,
+                recognizer=rec.id,
+                threads=threads,
+                backends=["CPU"],
+                load_s=time.monotonic() - start,
+            )
+            return loaded
+
+        phase = "load"
+        loaded = await held.get(rec.id, load)
+        phase = "decode"
+        text, partial = await _recognize_pcm(audio_path, language, loaded, pcm)
+        if text is not None:
+            _record("file_transcription_done", engine=rec.runtime, converted_from=converted, chars=len(text))
+    except Exception as exc:
         _record(
             "file_transcription_failed",
             level="error",
-            engine=transcribe_cpp.RUNTIME,
-            recognizer=rec.id,
             phase=phase,
-            error_type=type(e).__name__,
-            error=str(e)[:500],
-            converted_from=converted,
-            interval=audio_path.stem,
-            **tokens,
+            engine=rec.runtime,
+            model=rec.model,
+            error_type=type(exc).__name__,
         )
-        return FileRun(
-            None,
-            transcribe_cpp.RUNTIME,
-            threads=loaded.threads if loaded else None,
-            priority=loaded.priority if loaded else "default",
-            cpu_s=round(time.process_time() - cpu_started, 3) if cpu_started is not None else None,
-            partial=partial,
-        )
-    _record(
-        "file_transcription_done",
-        engine=transcribe_cpp.RUNTIME,
-        interval=audio_path.stem,
-        recognizer=rec.id,
-        chars=len(body),
-        converted_from=converted,
-        **tokens,
-    )
+        text = partial = None
     return FileRun(
-        body,
-        transcribe_cpp.RUNTIME,
-        threads=loaded.threads,
-        priority=loaded.priority,
-        timings_ms=timings,
-        cpu_s=round(time.process_time() - cpu_started, 3),
+        text,
+        rec.runtime,
+        threads=threads,
+        partial=partial,
+        cpu_s=time.process_time() - cpu,
+        timings_ms={"total_ms": (time.monotonic() - start) * 1000},
     )
 
 
@@ -305,22 +262,19 @@ def _speech_unready(language: str, rec: Recognizer) -> Unready | None:
     return Unready("doggies-speech（OS 内蔵の認識）が見つかりません", fetchable=False)
 
 
-def _transcribe_cpp_unready(language: str, rec: Recognizer) -> Unready | None:
+def _onnx_speech_unready(language: str, rec: Recognizer) -> Unready | None:
     """配布物 → モデルの順に確かめる。native は読み込まない（設定画面・取り込みからも呼ばれる）。"""
-    if not transcribe_cpp.installed():
-        return Unready("transcribe.cpp（transcribe-cpp）がこの環境に入っていません", fetchable=False)
+    if not onnx_speech.installed():
+        return Unready("ONNX Runtimeがこの環境に入っていません", fetchable=False)
     if rec.model is None:
         return Unready(f"{rec.id} にモデルの指定がありません", fetchable=False)
     try:
         # 取得方法の案内は固定の文（#3191）。既定の取得（deps ensure --stt-models）で入るモデルなので、
         # 設定の書き方は案内しない。
-        require_model(
-            model_path_for_key(rec.model),
-            MODELS[rec.model],
-            language=language,
-            model_key=rec.model,
-            recovery=STT_MODELS_RECOVERY,
-        )
+        for key in STANDARD_FILES[rec.model]:
+            require_model(
+                model_path_for_key(key), MODELS[key], language=language, model_key=key, recovery=STT_MODELS_RECOVERY
+            )
     except AudioSourceUnavailable as e:
         return Unready(str(e), fetchable=True)
     except Exception as e:  # noqa: BLE001 — 開始時の確認。理由を残して、実行の側の失敗の記録に任せる
@@ -330,16 +284,13 @@ def _transcribe_cpp_unready(language: str, rec: Recognizer) -> Unready | None:
 
 _RUNTIMES: dict[str, _Runtime] = {
     "doggies-speech": _Runtime(_run_speech, _speech_unready, lambda: speech_analyzer.find_binary(), None),
-    transcribe_cpp.RUNTIME: _Runtime(
-        _run_transcribe_cpp,
-        _transcribe_cpp_unready,
+    onnx_speech.RUNTIME: _Runtime(
+        _run_onnx_speech,
+        _onnx_speech_unready,
         lambda: None,
-        lambda run: (
-            dict(run.timings_ms or {}),
-            [name for name in ("mel_ms", "encode_ms", "decode_ms") if name not in (run.timings_ms or {})],
-        ),
+        lambda run: (dict(run.timings_ms or {}), []),
         in_process=True,
-        formats=frozenset({"ggml", "gguf"}),
+        formats=frozenset({"onnx"}),
     ),
 }
 
@@ -353,7 +304,7 @@ def required_paths(rec: Recognizer) -> list[Path | None]:
     """行が要るファイル（実行ファイル、モデル）の置き場。実行ファイルが見つからなければ ``None``。"""
     paths = [_RUNTIMES[rec.runtime].binary()]
     if rec.model is not None:
-        paths.append(model_path_for_key(rec.model))
+        paths.extend(model_path_for_key(k) for k in STANDARD_FILES.get(rec.model, [rec.model]))
     return paths
 
 
@@ -382,8 +333,8 @@ def in_use() -> list[dict[str, str | None]]:
 def unavailable_reason() -> str | None:
     """ファイル転写が実行できない理由（導線つき）。実行できるなら ``None``。
 
-    そろっている手段が 1 つでもあれば足りる。1 つも無ければ、doggies が取得を案内できる手段の
-    理由（モデルの取得方法つき）を返す。案内できる理由が無ければ（transcribe.cpp が入らない PC など）、
+    標準モデルを必須とする。不足時は、doggies が取得を案内できる手段の
+    理由（モデルの取得方法つき）を返す。案内できる理由が無ければ（ONNX Runtime が入らない PC など）、
     すべての理由を返す（空の文面で取り込みを断らない）。
     """
     found = plan(DEFAULT_LANGUAGE)
@@ -405,12 +356,12 @@ async def run_file(
 
     本文は転写できなければ ``None``。
 
-    ``recognizers`` の順に試し、本文が得られたところで止める（空 / 失敗なら次の手段へ）。呼び出し側が始めた
+    ``recognizers`` の順に試し、標準認識器内で分割再試行と補完を完結させる。呼び出し側が始めた
     時点で決めた手段（:func:`plan` の ``candidates``）を渡す（途中で設定を変えてもモデルを混ぜない。#2993）。
     ここは adapter 境界なので例外を外へ出さず、理由を RunLog に残して本文 ``None`` を返す。
 
     ``language``（ISO 639-1）は呼び出し側が録音を始めたときの言語を渡す。doggies-speech へは BCP 47 に
-    直して渡し、transcribe.cpp へはそのまま渡す。
+    直して渡し、ONNX Runtime へはそのまま渡す。
 
     ``held`` は録音 1 本の間、処理の中に読み込んだものを持ち続ける入れ物（省くとこの呼び出しの間だけ）。
     ``attempt`` は処理の中に読み込む手段を試す間を囲む口で、呼び出し側が「始めた印」を書いて消す（#3170）。
@@ -426,7 +377,7 @@ async def run_file(
             runtime = _RUNTIMES[rec.runtime]
             with attempt(rec) if attempt is not None and runtime.in_process else contextlib.nullcontext():
                 run = dataclasses.replace(await runtime.run(audio_path, language, rec, held), model=rec.model)
-            if run.text:
+            if runtime.in_process or run.text:
                 break
         return run
     finally:

@@ -89,8 +89,7 @@ def _minutes_stages() -> tuple[str, ...]:
 # audio.{元拡張子} へ配置する。音声の拡張子を偽装しないのは、転写器がフォーマットを
 # 拡張子から判定するため。
 #
-# 音声は .wav のみ（#1557）。doggies-speech も Qwen3-ASR（16 bit の WAV。#3215）も ffmpeg 等の変換手段を
-# 持たずに読める（Qwen3-ASR だけの PC では 16 bit でない WAV は文字起こしできない。#3176）。モバイル録音（#1539）も
+# 両 OS で標準認識器が直接読める 16 bit PCM WAV に限る。モバイル録音も
 # WAV に揃えてあり、iOS には MP3 エンコーダが無いので mp3 を残しても誰も生成できない。
 _INGEST_TEXT_EXTS = frozenset({".txt", ".md", ".vtt", ".srt"})
 _INGEST_AUDIO_EXTS = frozenset({".wav"})
@@ -473,17 +472,14 @@ def _validate_ingest_source(src) -> str | None:
     if reason is not None:
         # 転写手段が無いまま取り込むと未議事録セッションが黙って積まれるだけなので前段で拒否する。
         return f"音声ファイルの議事録化には文字起こしの実行環境が必要です。\n{reason}"
-    from doggies.services import speech_analyzer
-
-    # 内蔵認識の読める形式はここで推測しない。Qwen だけの PC では取得・移動前に断る（#3291）。
-    return None if speech_analyzer.is_available() else _validate_qwen_ingest_wav(src)
+    return _validate_ingest_wav(src)
 
 
-def _validate_qwen_ingest_wav(src: Path) -> str | None:
-    """Qwen の入力制約を WAV ヘッダで確認する。音声本体の読込・変換はしない（#3291）。"""
+def _validate_ingest_wav(src: Path) -> str | None:
+    """標準認識器の入力制約を WAV ヘッダで確認する。音声本体の読込・変換はしない（#3291）。"""
     import wave
 
-    from doggies.services.transcribe_cpp import MAX_SOURCE_RATE
+    from doggies.services.onnx_speech import MAX_SOURCE_RATE
 
     supported = f"対応: 16 bit PCM の WAV（1〜{MAX_SOURCE_RATE} Hz、1 チャンネル以上）。"
     try:
@@ -494,9 +490,9 @@ def _validate_qwen_ingest_wav(src: Path) -> str | None:
         detail = str(exc)
         if detail in ("unknown format: 3", "unknown extended format: 00000003-0000-0010-8000-00aa00389b71"):
             detail = "浮動小数の WAV は扱えません"
-        return f"Qwen3-ASR では WAV として読めません（{detail or type(exc).__name__}）。{supported}"
+        return f"標準認識器 では WAV として読めません（{detail or type(exc).__name__}）。{supported}"
     if width != 2 or not 0 < rate <= MAX_SOURCE_RATE or channels <= 0:
-        return f"Qwen3-ASR で扱えない WAV です（{rate} Hz・{channels} ch・{width * 8} bit）。{supported}"
+        return f"標準認識器 で扱えない WAV です（{rate} Hz・{channels} ch・{width * 8} bit）。{supported}"
     return None
 
 

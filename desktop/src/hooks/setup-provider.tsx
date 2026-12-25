@@ -1,3 +1,4 @@
+import { isFatBuild } from "@/lib/build-channel"
 import { useState, useCallback, useEffect, useRef, type ReactNode } from "react"
 import {
   runSetupFromPack,
@@ -17,7 +18,7 @@ import { SetupContext } from "@/hooks/useSetupState"
 // 同意の対象が広がるたびにキーを変えて取り直す（旧キーのまま広げると、既に「開始する」を押した端末が
 // 新しい説明を一度も見ずに取得を走らせる。#1573 / #1826）。#2946 で対象は狭まった（資料化ツールと公式
 // plugin の取得が無くなった）ので、キーは変えない。
-const CONSENT_STORAGE_KEY = "doggies-setup-consent-v2"
+const CONSENT_STORAGE_KEY = "doggies-setup-consent-v3"
 
 // 同意 1 回で走らせる取得の一覧（#1573）。CLI は犬ごとに分かれているため実行もプロセス単位で分かれ、
 // 状態も実行ごとに分けて配る（useSetupState の型コメント参照）。
@@ -34,13 +35,13 @@ const INITIAL_STATES: Record<SetupRunKey, SetupState> = {
 // 役割は capability 設定に限定され、永続化は Python runtime 側が担う。progress は
 // renderer 内で完結する派生状態のため、この方針をそのまま延長する（#952）。
 export function SetupProvider({ children }: { children: ReactNode }) {
-  const [consentGiven, setConsentGiven] = useState(() => localStorage.getItem(CONSENT_STORAGE_KEY) === "true")
+  const [consentGiven, setConsentGiven] = useState(() => ["true", "pack"].includes(localStorage.getItem(CONSENT_STORAGE_KEY) ?? ""))
   const [states, setStates] = useState(INITIAL_STATES)
   // consent 済み・未消費（初回起動直後の即時起動、または前回起動の consent を
   // 引き継いだ再起動時の自動再開。#948 の冪等性により再ダウンロードは起きない）。
   const started = useRef(false)
 
-  const startRun = useCallback((key: SetupRunKey, start: (options: RunSetupOptions) => Promise<unknown>) => {
+  const startRun = useCallback((key: SetupRunKey, start: (options: RunSetupOptions) => Promise<unknown>, fromPack = false) => {
     const markFailed = (source: SetupErrorSource, error?: unknown) => {
       // 握りつぶすと診断できない（#997 で実際に原因特定に手間取った）ため、
       // devtools console に残す。UI へは allowlist 正規化した診断情報だけを渡す。
@@ -51,14 +52,19 @@ export function SetupProvider({ children }: { children: ReactNode }) {
     // onError は spawn 成功後のプロセスライフサイクル中のエラー用で、この失敗経路は拾わない。
     start({
       repoRoot: REPO_ROOT,
-      onEvent: (envelope) => setStates((prev) => ({ ...prev, [key]: applySetupEvent(prev[key], envelope) })),
+      onEvent: (envelope) => {
+        if (fromPack && !isFatBuild && envelope.event === "setup_completed" && !envelope.payload.failed.length) {
+          localStorage.setItem(CONSENT_STORAGE_KEY, "pack")
+        }
+        setStates((prev) => ({ ...prev, [key]: applySetupEvent(prev[key], envelope) }))
+      },
       onError: (error) => markFailed("process", error),
       onClose: (exit) => setStates((prev) => ({ ...prev, [key]: applySetupExit(prev[key], exit) })),
     }).catch((error) => markFailed("spawn", error))
   }, [])
 
   useEffect(() => {
-    if (!consentGiven || started.current) return
+    if (isFatBuild || !consentGiven || started.current || localStorage.getItem(CONSENT_STORAGE_KEY) !== "true") return
     started.current = true
     for (const { key, start } of SETUP_RUNS) startRun(key, start)
   }, [consentGiven, startRun])
@@ -68,14 +74,13 @@ export function SetupProvider({ children }: { children: ReactNode }) {
     setConsentGiven(true)
   }, [])
 
-  // 「ファイルから入れる」（#55）。同意として記録し、この起動ではダウンロードの実行を始めない（started を先に立てる）。
-  // 次回起動からは通常のセットアップが走るが、モデルが揃っていれば取得済みとして何も取らない。
+  // パック導入は通信への同意ではない。失敗・再起動後も自動取得に移らない。
   const installFromPack = useCallback((pack: string) => {
     started.current = true
-    localStorage.setItem(CONSENT_STORAGE_KEY, "true")
+    localStorage.removeItem(CONSENT_STORAGE_KEY)
     setConsentGiven(true)
     setStates((prev) => ({ ...prev, shepherd: initialSetupState }))
-    startRun("shepherd", (options) => runSetupFromPack(pack, options))
+    startRun("shepherd", (options) => runSetupFromPack(pack, options), true)
   }, [startRun])
 
   return (

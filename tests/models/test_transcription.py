@@ -30,120 +30,38 @@ def _speech_unready(rec):
     return Unready("doggies-speech が見つかりません", fetchable=False) if rec.runtime == "doggies-speech" else None
 
 
-QWEN = "transcribe-cpp:qwen3-asr-0.6b"
-
-
 class TestTable:
-    def test_post_meeting_rows_are_os_speech_and_qwen_only(self):
-        """#3176 AC-1: 会議後の表の行は OS 内蔵の認識と Qwen3-ASR だけ（whisper-cli の行が無い）。 # [LOGIC]"""
-        rows = [rec.id for rec in RECOGNIZERS if Purpose.POST_MEETING in rec.purposes]
-        assert rows == ["doggies-speech", QWEN]
-        assert not [rec for rec in RECOGNIZERS if rec.runtime == "whisper-cli"]
+    @pytest.mark.parametrize(("language", "key"), [("ja", "haas-ja-v1.5-int8"), ("en", "parakeet-tdt-0.6b-v2-int8")])
+    def test_language_standard_before_rescue(self, language, key):
+        for check in (lambda _: None, _speech_unready):
+            plan = resolve(Purpose.POST_MEETING, language, check)
+            assert [r.id for r in plan.candidates] == ["onnxruntime:" + key, "doggies-speech"]
+            assert plan.model == key and plan.chosen == plan.candidates[0]
+            assert plan.chunking == SNAP_25 == Chunking("snap_to_silence", 25)
+            assert plan.candidates[1].chunking == FIXED_20
+            assert len(plan.dropped) == 1
+        plan = resolve(Purpose.POST_MEETING, language, lambda r: Unready("不足", True) if r.model else None)
+        assert plan.chosen is None and plan.model == key
+        assert plan.unready[0][1].fetchable
 
-    def test_qwen_row_handles_japanese_and_english_with_transcribe_cpp(self):
-        """#3172: Qwen3-ASR の行は transcribe.cpp、日本語と英語。内蔵の認識の次に並ぶ。
+    def test_all_assets_pinned(self):
+        import re
 
-        #3175: 切る位置をいちばん静かな所に寄せる（上限 25 秒）。 # [LOGIC]
-        """
-        assert [rec.id for rec in RECOGNIZERS][:2] == ["doggies-speech", QWEN]
-        row = RECOGNIZERS[1]
-        assert row.languages == {"ja", "en"} and row.chunking == SNAP_25 == Chunking("snap_to_silence", 25)
-        assert tr.MODELS["qwen3-asr-0.6b"].format == "gguf"
-
-    def test_qwen_model_is_pinned_to_a_commit_and_a_digest(self):
-        """#3172: 既定のモデルの取得元は commit に固定し、SHA-256 で照合する（resolve/main/ を使わない）。 # [LOGIC]"""
-        qwen = tr.MODELS["qwen3-asr-0.6b"]
-        assert "/resolve/main/" not in qwen.url
-        assert "/resolve/7e7c69a577fa2725dfedbe34b5e999336e30a19b/" in qwen.url
-        assert qwen.sha256 is not None and len(qwen.sha256) == 64
-        assert all(model.sha256 is None for key, model in tr.MODELS.items() if model.format == "ggml")
-
-    def test_every_row_is_for_post_meeting_and_only_qwen_snaps_to_silence(self):
-        """#3175 AC-7: Qwen3-ASR 以外の行（OS 内蔵の認識）は固定 20 秒のまま。 # [LOGIC]"""
-        assert all(rec.purposes == {Purpose.POST_MEETING} for rec in RECOGNIZERS)
-        assert [rec.id for rec in RECOGNIZERS if rec.chunking != FIXED_20] == [QWEN]
-        assert FIXED_20 == Chunking("fixed", FIXED_CHUNK_SECONDS) and FIXED_CHUNK_SECONDS == 20
+        assert list(map(len, tr.STANDARD_FILES.values())) == [9, 4]
+        for key, files in tr.STANDARD_FILES.items():
+            assert key in files
+            for name in files:
+                m = tr.MODELS[name]
+                assert re.search(r"/resolve/[0-9a-f]{40}/", m.url)
+                assert m.format == "onnx" and re.fullmatch("[0-9a-f]{64}", m.sha256 or "")
+                assert Path(m.file).parent == Path(key)
+        assert not any("qwen" in k for k in tr.MODELS)
 
     def test_chunk_length_is_written_once_in_the_table(self):
         """AC-5: 区間の長さの数字は表の 1 か所だけ。 # [LOGIC]"""
         tree = ast.parse(Path(tr.__file__).read_text(encoding="utf-8"))
         twenties = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == FIXED_CHUNK_SECONDS]
         assert len(twenties) == 1
-
-
-class TestResolveOrder:
-    """#3172 AC-1・AC-2: 内蔵の認識 → Qwen3-ASR の順。設定（``whisper.model``）は会議後の手段を変えない（#3176）。"""
-
-    @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_builtin_recognizer_ready(self, language):
-        """内蔵の認識がそろっている macOS: doggies-speech が先頭。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, language)
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
-        assert [rec.id for rec in plan.candidates] == ["doggies-speech", QWEN]
-
-    @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_no_builtin_recognizer_puts_qwen_first(self, language):
-        """内蔵の認識がそろっていない PC（Windows はこの場合に当たる）: ja も en も Qwen3-ASR。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, language, _speech_unready)
-        assert [rec.id for rec in plan.candidates] == ["doggies-speech", QWEN]
-        assert plan.chosen is not None and plan.chosen.id == QWEN
-        assert plan.model == "qwen3-asr-0.6b"
-        assert [(rec.id, u.fetchable) for rec, u in plan.unready] == [("doggies-speech", False)]
-
-    def test_resolve_does_not_read_the_whisper_setting(self):
-        """#3176: 口は設定を受け取らない（``whisper.model`` はライブの文字起こしだけが読む）。 # [LOGIC]"""
-        import inspect
-
-        assert list(inspect.signature(resolve).parameters) == ["purpose", "language", "unready"]
-
-    def test_other_languages_drop_qwen_by_language(self):
-        """扱える言語に無い会議の言語では、Qwen3-ASR の行を言語を理由に外す。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "de")
-        assert [rec.id for rec in plan.candidates] == ["doggies-speech"]
-        assert [(d.recognizer.id, d.reason) for d in plan.dropped] == [(QWEN, "language")]
-
-
-class TestUnready:
-    def test_unready_rows_stay_in_order_and_carry_the_reason(self):
-        """AC-3: Qwen3-ASR のモデルが未取得なら、その行と理由（取得方法つき）が返る。 # [LOGIC]"""
-        reason = "音声認識モデルが未ダウンロードです: Qwen3-ASR 0.6B Q5_K_M\n→ doggies deps ensure --stt-models"
-
-        def unready(rec):
-            return Unready(reason, fetchable=True) if rec.model == "qwen3-asr-0.6b" else None
-
-        plan = resolve(Purpose.POST_MEETING, "ja", unready)
-        assert [rec.id for rec in plan.candidates] == ["doggies-speech", QWEN]
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
-        assert [(rec.id, u.reason) for rec, u in plan.unready] == [(QWEN, reason)]
-
-    def test_nothing_ready_returns_only_reasons(self):
-        """AC-3: 1 行もそろっていなければ、選ぶ手段は無く、理由だけが返る。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja", lambda rec: Unready(rec.id, rec.model is not None))
-        assert plan.chosen is None
-        assert [u.reason for _, u in plan.unready] == ["doggies-speech", QWEN]
-
-
-class TestRepresentativeRow:
-    """#3217: 録音 1 本を代表する行（モデル名・区間の切り方・途中結果の照合）は、その PC で使える先頭の行 1 つ。"""
-
-    def test_model_comes_from_the_chosen_row_when_the_first_row_is_unready(self):
-        """AC-1: 先頭の行（OS 内蔵の認識）が使えない PC → 記録するモデルは実際に処理する Qwen3-ASR。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja", _speech_unready)
-        assert plan.chosen is not None and plan.model == plan.chosen.model == "qwen3-asr-0.6b"
-        assert plan.chunking == plan.chosen.chunking
-
-    def test_os_speech_chosen_has_no_model(self):
-        """OS 内蔵の認識が使える PC → モデルを持たないので ``None``（候補の Qwen3-ASR の名前を借りない）。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja")
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
-        assert plan.model is None and plan.chunking == FIXED_20
-
-    def test_nothing_ready_uses_the_first_candidate(self):
-        """1 つもそろっていなければ、候補の先頭の行（モデル名も切り方も同じ行）。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja", lambda rec: Unready("無い", fetchable=False))
-        assert plan.chosen is None
-        assert plan.model is plan.candidates[0].model is None
-        assert plan.chunking == plan.candidates[0].chunking
 
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -224,18 +142,22 @@ class TestRowsAddedToTheTable:
     """#3191 AC-4: モデルの宣言 1 件と行 1 つを足すだけで候補に入る。"""
 
     @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_gguf_row_becomes_a_candidate(self, gguf_row, language):
+    def test_onnx_row_becomes_a_candidate(self, onnx_row, language):
         """[LOGIC]"""
         plan = resolve(Purpose.POST_MEETING, language)
-        assert [rec.id for rec in plan.candidates] == [gguf_row.id, "doggies-speech", QWEN]
-        assert plan.chosen == gguf_row and plan.model == gguf_row.model
+        assert [rec.id for rec in plan.candidates] == [
+            onnx_row.id,
+            RECOGNIZERS[0 if language == "ja" else 1].id,
+            "doggies-speech",
+        ]
+        assert plan.chosen == onnx_row and plan.model == onnx_row.model
 
-    def test_unready_gguf_row_falls_through_to_the_next(self, gguf_row):
+    def test_optional_row_does_not_block_standard(self, onnx_row):
         """[LOGIC]"""
         plan = resolve(
-            Purpose.POST_MEETING, "ja", lambda rec: Unready("無い", fetchable=True) if rec == gguf_row else None
+            Purpose.POST_MEETING, "ja", lambda rec: Unready("無い", fetchable=True) if rec == onnx_row else None
         )
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
+        assert plan.chosen == RECOGNIZERS[0]
 
 
 RATE = 16_000
@@ -341,19 +263,3 @@ class TestQuietestBounds:
         assert str(mono.dtype) == "int64" and mono.tolist() == [32767**2 + 32768**2, 9 + 16, 25 + 36]
         stereo = frame_loudness(pcm, 2, 1)
         assert stereo.tolist() == [32767**2 + 32768**2, 9 + 16, 25 + 36]
-
-
-class TestPlanChunking:
-    """#3175: 録音 1 本の切り方は、そろっている先頭の行の宣言で決まる。"""
-
-    def test_os_recognizer_keeps_the_fixed_chunk(self):
-        """AC-7: OS 内蔵の認識がそろっている → 固定 20 秒。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja")
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
-        assert plan.chunking == FIXED_20
-
-    def test_qwen_chosen_snaps_to_silence(self):
-        """Windows（OS 内蔵の認識がそろっていない）→ Qwen3-ASR の切り方。 # [LOGIC]"""
-        plan = resolve(Purpose.POST_MEETING, "ja", _speech_unready)
-        assert plan.chosen is not None and plan.chosen.id == QWEN
-        assert plan.chunking == SNAP_25

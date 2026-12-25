@@ -125,6 +125,10 @@
       "license": "BSD-3-Clause",
       "source": "importlib.metadata"
     },
+    "magika@0.6.2": {
+      "license": "Apache-2.0",
+      "source": "pypi-json"
+    },
     "magika@0.6.3": {
       "license": "Apache-2.0",
       "source": "importlib.metadata"
@@ -169,12 +173,20 @@
       "license": "BSD-2-Clause",
       "source": "pypi-json"
     },
+    "onnx-asr@0.13.0": {
+      "license": "MIT",
+      "source": "importlib.metadata"
+    },
     "onnxruntime@1.20.1": {
       "license": "MIT",
       "source": "pypi-json"
     },
     "onnxruntime@1.26.0": {
       "license": "MIT License",
+      "source": "importlib.metadata"
+    },
+    "onnxruntime@1.32.0": {
+      "license": "MIT",
       "source": "importlib.metadata"
     },
     "openai-codex-cli-bin@0.160.0": {
@@ -330,14 +342,6 @@
       "source": "pypi-json"
     },
     "textual@8.2.8": {
-      "license": "MIT",
-      "source": "importlib.metadata"
-    },
-    "transcribe-cpp-native@0.4.2": {
-      "license": "MIT",
-      "source": "importlib.metadata"
-    },
-    "transcribe-cpp@0.4.2": {
       "license": "MIT",
       "source": "importlib.metadata"
     },

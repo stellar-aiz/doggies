@@ -33,7 +33,7 @@ def prepare(directory):
         with wave.open(str(directory / f"{name}.wav"), "wb") as out:
             out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             out.writeframes(pcm)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[1],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
     timing = {
         name: {
             "started_at": 1000,
@@ -77,7 +77,7 @@ def save_prefix(directory, pcm, plan, timing, run_id, prefix):
             sources=candidates.source_identity(directory, timing),
             timing=timing,
             read_info={"origin": 1000, "ranges": [{"started_at": 1000, "first": start, "last": end} for _ in timing]},
-            engine="transcribe-cpp",
+            engine="onnxruntime",
             model=plan.model,
         )
 
@@ -104,7 +104,7 @@ async def test_final_intervals_only_reuse_matching_candidates_and_current_checkp
 
     async def recognize(chunk, *_args, **_kwargs):
         called.append(tuple(map(int, chunk.stem.split("-"))))
-        return FileRun("最終認識", "transcribe-cpp", model=plan.model)
+        return FileRun("最終認識", "onnxruntime", model=plan.model)
 
     monkeypatch.setattr(transcription, "_recognize", recognize)
     with RunLog(tmp_path, dog="shepherd", run_kind="short-tail") as log:

@@ -127,21 +127,21 @@ def write_ggml_model() -> Callable[[Path, int], Path]:
 
 
 @pytest.fixture
-def gguf_row(monkeypatch: pytest.MonkeyPatch):
-    """GGUF のモデルの宣言 1 件と、その transcribe.cpp の行を表の先頭に差し込む（#3191 AC-4。本体に足すのは #3172）。"""
+def onnx_row(monkeypatch: pytest.MonkeyPatch):
+    """ONNX のモデルの宣言 1 件と、その ONNX Runtime の行を表の先頭に差し込む（#3191 AC-4。本体に足すのは #3172）。"""
     from doggies.models import transcription as tr
 
     model = tr.Model(
-        name="GGUF のモデル（テスト用）",
-        url="https://example.invalid/gguf-test.gguf",
-        file="gguf-test.gguf",
+        name="ONNX のモデル（テスト用）",
+        url="https://example.invalid/onnx-test.onnx",
+        file="onnx-test.onnx",
         desc="テスト用",
         size=1024,
         license="Apache-2.0",
-        format="gguf",
+        format="onnx",
     )
-    row = tr.Recognizer("transcribe-cpp", "gguf-test", None, frozenset({tr.Purpose.POST_MEETING}), tr.FIXED_20)
-    monkeypatch.setitem(tr.MODELS, "gguf-test", model)
+    row = tr.Recognizer("onnxruntime", "onnx-test", None, frozenset({tr.Purpose.POST_MEETING}), tr.FIXED_20)
+    monkeypatch.setitem(tr.MODELS, "onnx-test", model)
     monkeypatch.setattr(tr, "RECOGNIZERS", (row, *tr.RECOGNIZERS))
     return row
 

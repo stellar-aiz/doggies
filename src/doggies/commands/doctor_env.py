@@ -464,19 +464,12 @@ def _probe_recent_pack() -> dict[str, Any]:
 def _probe_stt(language: str) -> dict[str, Any]:
     """会議後の文字起こしのモデル（手段の表の行が読むもの）が揃っているか。
 
-    判定は ``shepherd setup`` の取得と同じ ``model_state``（サイズ一致）を通す。whisper.cpp の実行ファイルは
+    判定は ``shepherd setup`` の取得と同じ ``model_state``（サイズ・内容照合）を通す。whisper.cpp の実行ファイルは
     文字起こしが使わなくなったので見ない（Windows での取得も外した）。
     """
-    from doggies.models import transcription
-    from doggies.models.transcription import MODELS, Purpose, model_dir, model_state
+    from doggies.models.transcription import MODELS, STANDARD_FILES, model_dir, model_state
 
-    keys = sorted(
-        {
-            rec.model
-            for rec in transcription.RECOGNIZERS
-            if Purpose.POST_MEETING in rec.purposes and rec.model is not None
-        }
-    )
+    keys = sorted(key for group in STANDARD_FILES.values() for key in group)
     models: dict[str, Any] = {}
     for key in keys:
         model = MODELS[key]

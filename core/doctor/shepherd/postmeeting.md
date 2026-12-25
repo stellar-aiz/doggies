@@ -12,27 +12,27 @@ RunLog・desktop の applog・git から決まった計算で出した値）。�
   `file_transcription_finalized` の `language` が、実際に認識に使った言語（#3095）。
 - `file_transcription_recognizers{purpose, language, model, chunking, chunk_seconds, chosen, requested, candidates, unready, dropped}`:
   会議後の文字起こしの開始時に、文字起こしの手段の表（`models/transcription.py`）から決めた手段（#3169）。
-  `candidates` は試す順（`doggies-speech` → `transcribe-cpp:qwen3-asr-0.6b`。#3172）。会議後の文字起こしの表に
-  whisper-cli の行は無い（#3176。設定 `whisper.model` はライブの文字起こしだけが読み、会議後の手段を変えない）。
-  `candidates` に `whisper-cli:<モデル>` があり、`requested`（設定の指定で Qwen3-ASR より前に出したモデル）が付く記録は
-  #3176 より前の版。Windows では `doggies-speech` がそろっていないので、`chosen` は Qwen3-ASR になる。
-  そろっていない手段も試す順に残り、試した時点で
-  失敗する。`chosen` はそろっている先頭で、`null` ならそろっている手段が 1 つも無い。`unready` はそろっていない手段と
-  理由（`fetchable: true` は doggies が取得方法を案内できるもの。`reason` に無いファイルと取得方法が書いてある）。
-  `dropped` は候補から外した手段で、`reason` は `language`（会議の言語を扱えない。Qwen3-ASR は日本語と英語だけ）。
-  #3176 より前の記録には `not_selected`（設定で選べるモデル＝whisper-cli のモデルのうち、設定と言語別の既定で
-  選ばれていないもの）も出る。
+  #519 以降は `onnxruntime:haas-ja-v1.5-int8`（日本語）または
+  `onnxruntime:parakeet-tdt-0.6b-v2-int8`（英語）を先に使う。
+  `dropped` の `language` は別言語のため候補外。`chosen` が空なら
+  `unready` と `file_transcription_unready` で不足・破損したファイルを確認し、
+  設定からパックを導入するか、通信できる場合は `doggies deps ensure --stt-models` を案内する。
+  旧版の Qwen ファイルは残っていても使わない。以下の transcribe.cpp 関連の説明は旧版ログ専用。
+- `file_transcription_decode` の `reason` は成功、空、または例外の型。
+  無音を除き空・失敗時は二分して一度ずつ再試行する。
+  Mac の `file_transcription_rescue` は失敗側だけを導入済みの同言語の内蔵認識へ渡した結果。
+  `file_transcription_rescue_failed` はその処理の例外。
+  `file_transcription_gap` は未認識の範囲。区間内の位置は
+  `start_sample` から `end_sample` 未満（16 kHz）。成功部分を含む途中結果は未完として扱い、
+  録音一覧から議事録作成を再実行する。確定区間は再利用し、未完区間は全体を置き換える。
   `model` は録音 1 本を代表する行（`chosen`、無ければ候補の先頭。区間の切り方と同じ行。#3217）のモデルで、
   OS 内蔵の認識なら `null`。#3217 より前の記録は「候補のうちモデルを持つ先頭」で、実際に処理した手段と違うことがあった。
   文字起こしが残らない・想定と違うモデルで認識しているときは、まずここを見る。記録に無ければ古い版。
   `chunking` は録音 1 本の区間の切り方（#3175）。手段ごとではなく、その PC で使える先頭の手段（`chosen`）の行の宣言で
   録音 1 本につき 1 つに決まり、区間ごとに試す手段が変わっても切り方は変わらない。`fixed` = `chunk_seconds` 秒ごと
   （`chosen` が OS 内蔵の認識のとき。#3176 より前の記録では whisper-cli のときも）。`snap_to_silence` = 録音の全体を区間で覆い、切る位置だけ
-  いちばん静かな所に寄せる（`chosen` が Qwen3-ASR のとき。`chunk_seconds` はその上限）。Windows は OS 内蔵の認識が
-  そろわないので Qwen3-ASR になり、静かな所に寄せる。macOS で OS 内蔵の認識が使える PC は、予備として Qwen3-ASR が
-  処理する区間も含めて 20 秒ごとのまま。`snap_to_silence` の録音で Qwen3-ASR が失敗した区間は、次の手段が無いので
-  失敗のまま残り（`file_transcription_interval_failed`）、結果は未完になる（#3176。それより前は whisper-cli が受けていた）。
-  Windows で 16 bit でない WAV や Python の `wave` が開けない WAV を取り込むと、こうなる。
+  いちばん静かな所に寄せる。#519 以降の標準モデルは両 OS とも上限 25 秒。
+  分割再試行後にも残った失敗は `file_transcription_interval_failed` を見る。
   `chunking` が無い記録は #3175 より前の版（固定 `chunk_seconds` 秒）。
 - `file_transcription_bounds{identity, chunking, max_seconds, intervals, length_s{min, median, max}, decide_s, measured, ...}`
   （#3175）: 録音を区間に切った結果。`intervals` は区間の数、`length_s` は区間の長さの分布、`decide_s` は境界を決める

@@ -356,34 +356,20 @@ jobs:
           print("microphone runtime ok:", sd.get_portaudio_version()[1])
           EOF
           ${{ matrix.bin }} tool exec --python smoke_microphone_runtime.py
-      # #3170: 会議後の文字起こしの実行基盤 transcribe.cpp を doggies の処理の中に読み込む。frozen では
-      # entry point（dist-info）と native の部品の配置が揃わないと読み込めず、開発の venv では確かめられない。
-      # CPU だけで初期化できること、GPU の部品（Windows の ggml-vulkan.dll）を同梱していないこと、
-      # native まで呼べること（無いモデルが ModelFileNotFound になる）を確かめる。
-      - name: Smoke test (tool exec --python, transcribe.cpp runtime, #3170)
+      - name: 会議後の認識基盤と英語の前処理を配布物で確認
         shell: bash
         run: |
-          cat > smoke_transcribe_cpp.py <<'EOF'
-          from pathlib import Path
-
-          from doggies.services import transcribe_cpp
-
-          assert transcribe_cpp.installed(), "transcribe-cpp が同梱されていない"
-          module, import_s = transcribe_cpp._import_module()
-          native = Path(module.library_path()).parent
-          gpu = sorted(p.name for p in native.iterdir() if "vulkan" in p.name)
-          assert not gpu, f"GPU の部品が同梱されている: {gpu}"
-          backends = [device.name for device in module.backends()]
-          assert backends == ["CPU"], backends
-          try:
-              transcribe_cpp.Loaded(Path("missing-model.bin"), threads=1)
-          except Exception as exc:
-              assert type(exc).__name__ == "ModelFileNotFound", repr(exc)
-          else:
-              raise AssertionError("存在しないモデルを読み込めてしまった")
-          print("transcribe.cpp runtime ok:", module.native_version(), module.native_provider(), backends, import_s)
+          cat > smoke_onnx.py <<'EOF'
+          import importlib.util
+          import onnxruntime as ort
+          from onnx_asr.preprocessors.numpy_preprocessor import NemoPreprocessorNumpy
+          from onnx_asr.preprocessors.resampler import Resampler
+          assert "CPUExecutionProvider" in ort.get_available_providers()
+          assert importlib.util.find_spec("transcribe_cpp") is None
+          NemoPreprocessorNumpy("nemo128")
+          Resampler(16000, {"providers": ["CPUExecutionProvider"]})
           EOF
-          ${{ matrix.bin }} tool exec --python smoke_transcribe_cpp.py
+          ${{ matrix.bin }} tool exec --python smoke_onnx.py
       # #2494: connector 向けの同梱ライブラリ（#2495 D1）。connector は `tool exec --python` で
       # 同梱インタプリタ上で動くので、spec の CONNECTOR_RUNTIME_MODULES の同梱漏れを、
       # 鍵の生成 → RS256 署名 → 検証で検知する（import だけでは OpenSSL の binding 欠落を見逃す）。

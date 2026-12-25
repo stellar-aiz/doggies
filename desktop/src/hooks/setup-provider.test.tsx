@@ -25,11 +25,34 @@ function shepherdOptions(): RunSetupOptions {
   return vi.mocked(runShepherdSetup).mock.calls[0][0]
 }
 
+const build = vi.hoisted(() => ({ isFatBuild: false }))
+vi.mock("@/lib/build-channel", () => build)
+
 describe("SetupProvider diagnostics", () => {
+  it("旧版の同意だけでは取得しない", () => {
+    localStorage.removeItem("doggies-setup-consent-v3")
+    localStorage.setItem("doggies-setup-consent-v2", "true")
+    render(<SetupProvider><StateProbe /></SetupProvider>)
+    expect(runShepherdSetup).not.toHaveBeenCalled()
+  })
+
+  it("パック導入をネットワークへの同意に読み替えない", () => {
+    localStorage.setItem("doggies-setup-consent-v3", "pack")
+    render(<SetupProvider><StateProbe /></SetupProvider>)
+    expect(runShepherdSetup).not.toHaveBeenCalled()
+  })
+
+  it("fat では現行版でダウンロード同意済みでも通常取得を走らせない", () => {
+    build.isFatBuild = true
+    render(<SetupProvider><StateProbe /></SetupProvider>)
+    expect(runShepherdSetup).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
+    build.isFatBuild = false
     vi.clearAllMocks()
     localStorage.clear()
-    localStorage.setItem("doggies-setup-consent-v2", "true")
+    localStorage.setItem("doggies-setup-consent-v3", "true")
     vi.mocked(runShepherdSetup).mockResolvedValue(handle)
     vi.spyOn(console, "error").mockImplementation(() => {})
   })

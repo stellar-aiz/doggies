@@ -46,7 +46,6 @@ from doggies.models.transcription import (
     MODELS,
     Model,
     ModelState,
-    Purpose,
     legacy_model_dir,
     model_dir,
     model_state,
@@ -157,15 +156,8 @@ class Asset:
 
 
 def resolve_model_keys() -> list[str]:
-    """取得する文字起こしのモデルのキー。
-
-    会議後の文字起こしの表（``models/transcription.RECOGNIZERS``）の行のモデルをすべて取る（Qwen3-ASR だけ。
-    #3176）。会議中の文字起こしは無くなった（#3185）ので、whisper.cpp 用のモデルは既定では取らない。
-    """
-    keys = {
-        rec.model for rec in transcription.RECOGNIZERS if Purpose.POST_MEETING in rec.purposes and rec.model is not None
-    }
-    return sorted(keys)
+    """fat と slim に共通の標準ファイルだけを返す。"""
+    return sorted(key for files in transcription.STANDARD_FILES.values() for key in files)
 
 
 def _chromium_ready() -> bool:
@@ -184,10 +176,10 @@ def _runtime_available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
-STT_MODEL_ASSET_PREFIXES = ("ggml:", "gguf:")
+STT_MODEL_ASSET_PREFIXES = ("ggml:", "onnx:")
 """STT（文字起こし）モデルのアセット名の接頭辞。``_build_assets`` の命名と同じ場所で持つ。
 
-モデルのファイルは ``{形式}:{キー}``（``Model.format``。whisper.cpp 用は ``ggml``、Qwen3-ASR は ``gguf``。#3172）。
+モデルのファイルは ``{形式}:{キー}``（``Model.format``。whisper.cpp 用は ``ggml``、標準モデル は ``onnx``。#3172）。
 """
 
 

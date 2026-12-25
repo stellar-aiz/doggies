@@ -147,14 +147,14 @@ function FatActivationGate({ children }: { children: ReactNode }) {
 }
 
 /**
- * fat のインストーラが同梱する依存パックから、依存を入れる。許諾が通った後の最初の 1 回だけで、通信はしない。
+ * fat のインストーラが同梱する依存パックから、依存を入れる。許諾後に毎回不足分だけで、通信はしない。
  * 「AI のセットアップ」の同意の画面（SetupConsentDialog）は fat では出さず、ここが同意の記録も兼ねる。
  */
 function BundledDepsInstall() {
-  const { consentGiven, installFromPack } = useSetupState()
+  const { installFromPack } = useSetupState()
   const started = useRef(false)
   useEffect(() => {
-    if (consentGiven || started.current) return
+    if (started.current) return
     started.current = true
     bundledDepsPackDir().then((pack) => {
       recordActivation("bundled-deps", "install started")
@@ -162,6 +162,6 @@ function BundledDepsInstall() {
     }).catch((error: unknown) => {
       recordActivation("bundled-deps", `resolve failed: ${error instanceof Error ? error.message : String(error)}`)
     })
-  }, [consentGiven, installFromPack])
+  }, [installFromPack])
   return null
 }

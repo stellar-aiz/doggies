@@ -81,13 +81,13 @@ class TestRunAssetsPartialFailure:
     def test_one_failure_does_not_stop_remaining_assets(self):
         """AC-4: 1 アセットの失敗が残りのアセット取得を止めない。"""
         events: list = []
-        failing = _fake_asset("gguf:qwen3-asr-0.6b", ready=False, fetch_raises=RuntimeError("network down"))
+        failing = _fake_asset("onnx:haas-ja-v1.5-int8", ready=False, fetch_raises=RuntimeError("network down"))
         healthy = _fake_asset("chromium", ready=False)
 
         succeeded, failed = _run_assets([failing, healthy], events.append)
 
         assert succeeded == ["chromium"]
-        assert failed == ["gguf:qwen3-asr-0.6b"]
+        assert failed == ["onnx:haas-ja-v1.5-int8"]
         failed_events = [e for e in events if isinstance(e, AssetDownloadFailed)]
         assert len(failed_events) == 1
         assert failed_events[0].error == "network down"
@@ -102,7 +102,7 @@ class TestRunAssetsPartialFailure:
         """#1633-AC-2: is_ready() の例外がプロセスを殺さず、当該アセットの失敗として畳まれる。"""
         events: list = []
         broken = Asset(
-            name="gguf:qwen3-asr-0.6b",
+            name="onnx:haas-ja-v1.5-int8",
             is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
@@ -111,10 +111,10 @@ class TestRunAssetsPartialFailure:
         succeeded, failed = _run_assets([broken, healthy], events.append)
 
         assert succeeded == ["chromium"]
-        assert failed == ["gguf:qwen3-asr-0.6b"]
+        assert failed == ["onnx:haas-ja-v1.5-int8"]
         broken.fetch.assert_not_called()
         # is_ready 例外は downloading を経ず queued → failed に落ちる
-        assert [type(e) for e in events if e.asset == "gguf:qwen3-asr-0.6b"] == [
+        assert [type(e) for e in events if e.asset == "onnx:haas-ja-v1.5-int8"] == [
             AssetQueued,
             AssetDownloadFailed,
         ]
@@ -195,7 +195,7 @@ class TestRunSetupJsonOutput:
         """#1633-AC-2: is_ready() の例外でも setup_completed が出て進捗が終端に達する。"""
         out = io.StringIO()
         broken = Asset(
-            name="gguf:qwen3-asr-0.6b",
+            name="onnx:haas-ja-v1.5-int8",
             is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
@@ -212,7 +212,7 @@ class TestRunSetupJsonOutput:
             "asset_download_failed",
             "setup_completed",
         ]
-        assert lines[-1]["payload"] == {"succeeded": [], "failed": ["gguf:qwen3-asr-0.6b"]}
+        assert lines[-1]["payload"] == {"succeeded": [], "failed": ["onnx:haas-ja-v1.5-int8"]}
 
 
 class TestEnvelopeShape:
@@ -247,11 +247,11 @@ class TestRuntimeGatedAssets:
     def test_assets_absent_without_runtime(self):
         """#1636-AC-1: playwright 非導入環境では chromium を候補にすら出さない。 # [LOGIC]
 
-        文字起こしのモデル（既定は gguf の Qwen3-ASR）は runtime 非依存（httpx は core 同梱）なので残る。
+        文字起こしのモデル（既定は 日英の標準モデル）は runtime 非依存（httpx は core 同梱）なので残る。
         """
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=False):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert names == ["gguf:qwen3-asr-0.6b"]
+        assert names == DEFAULT_ASSETS
 
     def test_edge_never_downloads_chromium(self):
         with (
@@ -264,7 +264,7 @@ class TestRuntimeGatedAssets:
         """#1636-AC-2 / #47 AC-5: extras 導入済み環境の候補は、文字起こしのモデルと chromium だけ。 # [LOGIC]"""
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=True):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert names == ["gguf:qwen3-asr-0.6b", "chromium"]
+        assert names == [*DEFAULT_ASSETS, "chromium"]
 
     def test_runtime_available_reflects_find_spec(self):
         assert shepherd_setup_mod._runtime_available("json") is True
@@ -272,18 +272,18 @@ class TestRuntimeGatedAssets:
 
 
 class TestGgmlModelResolution:
-    def test_default_resolves_qwen_only(self):
-        """#3176 AC-2: 既定の設定で取るモデルは、会議後の文字起こしの Qwen3-ASR だけ。 # [LOGIC]"""
+    def test_default_resolves_standard_models(self):
+        """#3176 AC-2: 既定の設定で取るモデルは、会議後の文字起こしの 標準の2方式だけ。 # [LOGIC]"""
         from doggies.models.settings import Settings
 
         with patch.object(Settings, "load_user", return_value=Settings()):
-            assert shepherd_setup_mod.resolve_model_keys() == ["qwen3-asr-0.6b"]
+            assert shepherd_setup_mod.resolve_model_keys() == DEFAULT_KEYS
 
     @pytest.mark.parametrize(
         "model", [{"ja": "medium-q5_0"}, {"ja": "kotoba-v2"}, {"__default__": "small"}, {"en": "large-v3-turbo"}]
     )
-    def test_language_map_without_live_transcription_fetches_qwen_only(self, model):
-        """#3176・#3185: ``whisper.model`` に指定があっても、既定で取るのは会議後の Qwen3-ASR だけ。
+    def test_language_map_without_live_transcription_fetches_standard_models(self, model):
+        """#3176・#3185: ``whisper.model`` に指定があっても、既定で取るのは会議後の 標準の2方式だけ。
 
         # [LOGIC]
         """
@@ -294,8 +294,8 @@ class TestGgmlModelResolution:
         with patch.object(Settings, "load_user", return_value=settings):
             keys = shepherd_setup_mod.resolve_model_keys()
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert keys == ["qwen3-asr-0.6b"]
-        assert "gguf:qwen3-asr-0.6b" in names and shepherd_setup_mod.is_stt_model_asset("gguf:qwen3-asr-0.6b")
+        assert keys == DEFAULT_KEYS
+        assert "onnx:haas-ja-v1.5-int8" in names and shepherd_setup_mod.is_stt_model_asset("onnx:haas-ja-v1.5-int8")
         assert not [name for name in names if name.startswith("ggml:")]
 
     def test_json_setup_never_queues_large_model_by_default(self, tmp_path, write_ggml_model, monkeypatch):
@@ -303,7 +303,8 @@ class TestGgmlModelResolution:
         from doggies.models.transcription import MODELS
 
         out = io.StringIO()
-        for key in ("qwen3-asr-0.6b",):
+        for key in DEFAULT_KEYS:
+            monkeypatch.setitem(MODELS, key, __import__("dataclasses").replace(MODELS[key], size=8, sha256=None))
             write_ggml_model(tmp_path / MODELS[key].file, MODELS[key].size)
         monkeypatch.setattr(shepherd_setup_mod.sys, "stdout", out)
         with (
@@ -316,7 +317,7 @@ class TestGgmlModelResolution:
             assert run_setup(json_output=True) == 0
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
         queued = [line["payload"]["asset"] for line in lines if line["event"] == "asset_queued"]
-        assert queued == ["gguf:qwen3-asr-0.6b"]
+        assert queued == DEFAULT_ASSETS
         download.assert_not_called()
 
 
@@ -362,9 +363,9 @@ class TestNoWhisperCppAsset:
 
 
 class TestModelAssetDigest:
-    """#3172: SHA-256 を宣言したモデル（Qwen3-ASR）だけ、取得のときに照合する。"""
+    """#3172: SHA-256 を宣言したモデル（Haas-ja）だけ、取得のときに照合する。"""
 
-    @pytest.mark.parametrize("key", ["qwen3-asr-0.6b", "kotoba-v2"])
+    @pytest.mark.parametrize("key", ["haas-ja-v1.5-int8", "kotoba-v2"])
     def test_fetch_passes_the_declared_digest(self, tmp_path, key):
         """[LOGIC]"""
         from doggies.models.transcription import MODELS
@@ -376,7 +377,7 @@ class TestModelAssetDigest:
             shepherd_setup_mod.model_asset(key).fetch()
         model = MODELS[key]
         download.assert_called_once_with(model.url, tmp_path / model.file, sha256=model.sha256)
-        assert (model.sha256 is not None) is ("qwen3-asr-0.6b" == key)
+        assert (model.sha256 is not None) is ("haas-ja-v1.5-int8" == key)
 
 
 class TestMoveFromLegacyModelDir:
@@ -393,8 +394,11 @@ class TestMoveFromLegacyModelDir:
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        key = "qwen3-asr-0.6b"
-        model = _dc.replace(MODELS[key], size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest())
+        key = next(name for name, model in MODELS.items() if model.file.endswith("/encoder.onnx"))
+        monkeypatch.setattr(shepherd_setup_mod, "resolve_model_keys", lambda: [key])
+        model = _dc.replace(
+            MODELS[key], file="encoder.onnx", size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest()
+        )
         monkeypatch.setitem(MODELS, key, model)
         monkeypatch.setattr(shepherd_setup_mod, "_runtime_available", lambda _m: False)
         download = Mock(side_effect=AssertionError("通信した"))
@@ -473,3 +477,21 @@ class TestMoveFromLegacyModelDir:
         assert run_setup(json_output=True) == 0
 
         assert not list((Path.home() / ".doggies" / "logs").glob("**/*-setup-model-move*"))
+
+
+DEFAULT_KEYS = [
+    "haas-ja-v1.5-int8",
+    "haas-ja-v1.5-int8-config.json",
+    "haas-ja-v1.5-int8-decoder_joint.onnx",
+    "haas-ja-v1.5-int8-decoder_step.onnx",
+    "haas-ja-v1.5-int8-encoder_weights.bin",
+    "haas-ja-v1.5-int8-mel_filterbank.f32",
+    "haas-ja-v1.5-int8-mel_window.f32",
+    "haas-ja-v1.5-int8-tokenizer.json",
+    "haas-ja-v1.5-int8-vocab.json",
+    "parakeet-tdt-0.6b-v2-int8",
+    "parakeet-tdt-0.6b-v2-int8-config.json",
+    "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx",
+    "parakeet-tdt-0.6b-v2-int8-vocab.txt",
+]
+DEFAULT_ASSETS = ["onnx:" + k for k in DEFAULT_KEYS]

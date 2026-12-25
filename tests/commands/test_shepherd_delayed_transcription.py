@@ -142,7 +142,7 @@ async def test_hung_child_is_forcibly_reaped_and_records_abnormal_exit(tmp_path,
 async def test_interrupted_child_keeps_completed_interval_and_recognizes_only_the_rest(tmp_path, monkeypatch, ending):
     """実際の子を2区間目で止める。認識だけを代替し、保存・回収・照合・全文確定は製品の処理を使う。"""
     snapshot = make_recording(tmp_path, 49)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     script = """
 import os, sys, time
 from pathlib import Path
@@ -152,7 +152,7 @@ from doggies.models.transcription import FileRun, Plan, Purpose, RECOGNIZERS
 ending = sys.argv[1]
 args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
 directory = Path(args['--session-dir'])
-delayed.file_transcription.plan = lambda _: Plan(Purpose.POST_MEETING, 'ja', (RECOGNIZERS[0],), (), ())
+delayed.file_transcription.plan = lambda _: Plan(Purpose.POST_MEETING, 'ja', (RECOGNIZERS[-1],), (), ())
 
 async def recognize(path, **kwargs):
     if path.stem == '0-320000':
@@ -230,7 +230,7 @@ async def test_management_setup_failure_does_not_send_start_or_load_asr(tmp_path
 @pytest.mark.asyncio
 async def test_worker_retains_one_model_and_persists_complete_candidates(tmp_path, monkeypatch):
     snapshot = make_recording(tmp_path)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
     stop = asyncio.Event()
     calls, loads, closed = [], [], []
@@ -273,7 +273,7 @@ async def test_worker_retains_one_model_and_persists_complete_candidates(tmp_pat
 async def test_a_partly_recognized_interval_is_not_a_candidate(tmp_path, monkeypatch):
     """#3507 AC-6: 救済で片側だけ認識できた区間（``text`` なし、``partial`` あり）は候補にしない。"""
     snapshot = make_recording(tmp_path)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
     stop = asyncio.Event()
 
@@ -347,7 +347,7 @@ def test_drafts_made_before_the_pc_audio_started_are_reused(tmp_path, remote_fro
             tmp_path,
             sources={**manifest.read(tmp_path)["sources"], "remote": {"started_at": None, "incomplete": False}},
         )
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     run_id = "e" * 32
     saved = _draft_while_remote_silent(tmp_path, plan, run_id, upto=40 * 16000)
     assert saved == [(0, 320000), (320000, 640000)]
@@ -361,7 +361,7 @@ def test_drafts_made_before_the_pc_audio_started_are_reused(tmp_path, remote_fro
 def test_a_draft_that_ends_after_the_pc_audio_started_is_not_reused(tmp_path):
     """#3505 AC-3: PC 音声を未開始として作った区間が、確定後の開始時刻より後に終わるなら採用しない。"""
     make_recording(tmp_path, remote_from=30)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     run_id = "f" * 32
     saved = _draft_while_remote_silent(tmp_path, plan, run_id, upto=40 * 16000)
     manifest.update(tmp_path, delayed_transcription={"run_id": run_id, "reaped": True, "normal": True})
@@ -376,7 +376,7 @@ def test_drafts_with_a_dropped_pc_audio_are_reused_when_they_match(tmp_path):
     snapshot = make_recording(tmp_path)
     snapshot["sources"]["remote"]["incomplete"] = True
     manifest.update(tmp_path, sources=snapshot["sources"])
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     run_id = "7" * 32
     interval = delayed.next_interval(tmp_path, snapshot, plan, 0, 8)
     assert interval is not None
@@ -394,7 +394,7 @@ def test_drafts_with_a_dropped_pc_audio_are_reused_when_they_match(tmp_path):
 def test_broken_sources_stay_rejected_with_a_named_reason(tmp_path, change, reason):
     """#3505 AC-4/5: 未知の音源は従来どおり進めず採用しない。理由は名前で残る。"""
     snapshot = make_recording(tmp_path)
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     broken = {**snapshot["sources"], **{k: {**snapshot["sources"].get(k, {}), **v} for k, v in change.items()}}
     with pytest.raises(candidates.SourceStateError) as raised:
         delayed.next_interval(tmp_path, {**snapshot, "sources": broken}, plan, 0, 8)
@@ -415,7 +415,7 @@ async def test_waiting_on_an_unknown_source_names_the_state(tmp_path, monkeypatc
     """#3505 AC-5: 子が音源の状態で待つとき、例外の型名ではなく状態の名前を残す。"""
     snapshot = make_recording(tmp_path)
     snapshot["sources"]["desktop"] = {"started_at": 1000, "incomplete": False}
-    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
     monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
     stop = asyncio.Event()
     inbox = asyncio.Queue(maxsize=1)

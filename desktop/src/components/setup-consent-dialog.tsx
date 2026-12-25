@@ -51,7 +51,7 @@ export function SetupConsentDialog() {
         <AlertDialogHeader>
           <AlertDialogTitle>{uiT("AI のセットアップ")}</AlertDialogTitle>
           <AlertDialogDescription>
-            {uiT("情報収集AI で議事録を作るには、音声認識モデル（約 650 MB）が必要です。どちらの方法で入れますか。各 AI との対話は、完了を待たずに始められます。")}</AlertDialogDescription>
+            {uiT("情報収集AI で議事録を作るには、日英の音声認識モデル（Haas・Parakeet、計約 1,274 MiB）が必要です。どちらの方法で入れますか。各 AI との対話は、完了を待たずに始められます。")}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => setDismissed(true)}>{uiT("あとで")}</AlertDialogCancel>

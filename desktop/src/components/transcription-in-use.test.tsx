@@ -34,9 +34,9 @@ const both = (recognizer: string | null, modelName: string | null): Transcriptio
 
 describe("TranscriptionInUseCard（#3172）", () => {
   it("AC-5: 選択肢を出さず、会議の言語ごとにいま使われるモデルを出す", async () => {
-    await renderWith(both("transcribe-cpp:qwen3-asr-0.6b", "Qwen3-ASR 0.6B Q5_K_M"))
+    await renderWith(both("onnxruntime:haas-ja-v1.5-int8", "Haas-ja v1.5 INT8"))
     expect(screen.getByText("文字起こしの手段")).toBeTruthy()
-    expect(screen.getAllByText("Qwen3-ASR 0.6B Q5_K_M")).toHaveLength(2)
+    expect(screen.getAllByText("Haas-ja v1.5 INT8")).toHaveLength(2)
     expect(screen.getByText("日本語の会議")).toBeTruthy()
     expect(screen.getByText("英語の会議")).toBeTruthy()
     // 選ばせるボタンは無い。モデルが揃っていても「ファイルから入れる」だけは出す（#59: plugin を入れ直せる）
@@ -60,17 +60,17 @@ describe("TranscriptionInUseCard（#3172）", () => {
 
   it("#55 AC-8: 未取得なら「ファイルから入れる」を出し、入れ終えたら読み直して準備済みを出す", async () => {
     core.get.mockResolvedValueOnce(both(null, null))
-    core.get.mockResolvedValue(both("transcribe-cpp:qwen3-asr-0.6b", "Qwen3-ASR 0.6B Q5_K_M"))
+    core.get.mockResolvedValue(both("onnxruntime:haas-ja-v1.5-int8", "Haas-ja v1.5 INT8"))
     core.choose.mockResolvedValue("C:/deps-pack")
     core.fromPack.mockImplementation(async (_pack: string, options: {
       onEvent: (e: unknown) => void
       onClose: (exit: { code: number | null; signal: number | null }) => void
     }) => {
       options.onEvent({ event: "stream_started", payload: {} })
-      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
-      options.onEvent({ event: "asset_download_started", payload: { asset: "gguf:qwen3-asr-0.6b" } })
-      options.onEvent({ event: "asset_download_completed", payload: { asset: "gguf:qwen3-asr-0.6b" } })
-      options.onEvent({ event: "setup_completed", payload: { succeeded: ["gguf:qwen3-asr-0.6b"], failed: [] } })
+      options.onEvent({ event: "asset_queued", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
+      options.onEvent({ event: "asset_download_started", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
+      options.onEvent({ event: "asset_download_completed", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
+      options.onEvent({ event: "setup_completed", payload: { succeeded: ["onnx:haas-ja-v1.5-int8"], failed: [] } })
       options.onClose({ code: 0, signal: null })
     })
     render(<TranscriptionInUseCard />)
@@ -80,24 +80,24 @@ describe("TranscriptionInUseCard（#3172）", () => {
 
     expect(core.fromPack).toHaveBeenCalledWith("C:/deps-pack", expect.objectContaining({ repoRoot: "/repo" }))
     expect(screen.getByText("音声認識モデルを入れました。")).toBeTruthy()
-    expect(screen.getAllByText("Qwen3-ASR 0.6B Q5_K_M")).toHaveLength(2)
+    expect(screen.getAllByText("Haas-ja v1.5 INT8")).toHaveLength(2)
   })
 
   it("#59 AC-7: モデルが揃っていても入れ直せ、入れた plugin の名前と版を出す", async () => {
-    core.get.mockResolvedValue(both("transcribe-cpp:qwen3-asr-0.6b", "Qwen3-ASR 0.6B Q5_K_M"))
+    core.get.mockResolvedValue(both("onnxruntime:haas-ja-v1.5-int8", "Haas-ja v1.5 INT8"))
     core.choose.mockResolvedValue("C:/deps-pack-v2")
     core.fromPack.mockImplementation(async (_pack: string, options: {
       onEvent: (e: unknown) => void
       onClose: (exit: { code: number | null; signal: number | null }) => void
     }) => {
       options.onEvent({ event: "stream_started", payload: {} })
-      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_queued", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
       options.onEvent({ event: "asset_queued", payload: { asset: "plugin:duediligence@0.3.0" } })
       options.onEvent({ event: "asset_download_started", payload: { asset: "plugin:duediligence@0.3.0" } })
       options.onEvent({ event: "asset_download_completed", payload: { asset: "plugin:duediligence@0.3.0" } })
       options.onEvent({
         event: "setup_completed",
-        payload: { succeeded: ["gguf:qwen3-asr-0.6b", "plugin:duediligence@0.3.0"], failed: [] },
+        payload: { succeeded: ["onnx:haas-ja-v1.5-int8", "plugin:duediligence@0.3.0"], failed: [] },
       })
       options.onClose({ code: 0, signal: null })
     })
@@ -121,11 +121,11 @@ describe("TranscriptionInUseCard（#3172）", () => {
       onClose: (exit: { code: number | null; signal: number | null }) => void
     }) => {
       options.onEvent({ event: "stream_started", payload: {} })
-      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
-      options.onEvent({ event: "asset_download_started", payload: { asset: "gguf:qwen3-asr-0.6b" } })
-      options.onEvent({ event: "asset_download_completed", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_queued", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
+      options.onEvent({ event: "asset_download_started", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
+      options.onEvent({ event: "asset_download_completed", payload: { asset: "onnx:haas-ja-v1.5-int8" } })
       options.onEvent({ event: "asset_download_failed", payload: { asset: "plugin:foo@1.0", error: "名前が違います（pack_name_mismatch）" } })
-      options.onEvent({ event: "setup_completed", payload: { succeeded: ["gguf:qwen3-asr-0.6b"], failed: ["plugin:foo@1.0"] } })
+      options.onEvent({ event: "setup_completed", payload: { succeeded: ["onnx:haas-ja-v1.5-int8"], failed: ["plugin:foo@1.0"] } })
       options.onClose({ code: 1, signal: null })
     })
     render(<TranscriptionInUseCard />)
@@ -145,8 +145,8 @@ describe("TranscriptionInUseCard（#3172）", () => {
       onClose: (exit: { code: number | null; signal: number | null }) => void
     }) => {
       options.onEvent({ event: "stream_started", payload: {} })
-      options.onEvent({ event: "asset_download_failed", payload: { asset: "gguf:qwen3-asr-0.6b", error: "依存パックにモデルのファイルがありません" } })
-      options.onEvent({ event: "setup_completed", payload: { succeeded: [], failed: ["gguf:qwen3-asr-0.6b"] } })
+      options.onEvent({ event: "asset_download_failed", payload: { asset: "onnx:haas-ja-v1.5-int8", error: "依存パックにモデルのファイルがありません" } })
+      options.onEvent({ event: "setup_completed", payload: { succeeded: [], failed: ["onnx:haas-ja-v1.5-int8"] } })
       options.onClose({ code: 1, signal: null })
     })
     render(<TranscriptionInUseCard />)

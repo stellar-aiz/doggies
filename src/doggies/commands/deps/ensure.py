@@ -9,7 +9,7 @@ husky の取得物（Node・deck-tools・公式 plugin）は #2946 で無くな�
 （資料化の画像化に使う rhodopsin は配布物に同梱で、取得しない）。
 
 - flag 無し: shepherd の全アセット
-- ``--stt-models``: shepherd のアセットのうち STT モデル（``ggml:*``・``gguf:*``）だけ
+- ``--stt-models``: shepherd のアセットのうち STT モデル（``ggml:*``・``onnx:*``）だけ
 - ``--model <key>``: 設定に関わらず、その whisper.cpp 用のモデル 1 本だけ（#2993）。desktop がモデルを選び直すとき、
   取得できてから設定を書く（取得に失敗しても設定は変わらない）ために使う
 - ``--pack <フォルダ>``: 文字起こしのモデルを、ダウンロードせずにそのフォルダ（依存パック。``models/<ファイル名>``）から

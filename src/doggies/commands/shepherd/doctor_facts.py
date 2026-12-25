@@ -242,6 +242,7 @@ def transcription_lines(run: RunFacts) -> list[str]:
     lines += _bounds_lines(run.payload("file_transcription_bounds"))
     lines += _special_token_lines(run)
     lines += _converted_lines(run)
+    lines += _onnx_lines(run)
     lines += _recovery_lines(run)
     lines += unreadable
     failed = [i for i in intervals if not i.get("ok")]
@@ -404,8 +405,25 @@ def _special_token_lines(run: RunFacts) -> list[str]:
     ]
 
 
+def _onnx_lines(run: RunFacts) -> list[str]:
+    lines = []
+    if run.named("file_transcription_unready"):
+        lines.append("- 標準モデルが未準備です。パック導入または doggies deps ensure --stt-models で取得してください。")
+    rescued = run.named("file_transcription_rescue")
+    if rescued:
+        count = sum(bool(e["payload"].get("ok")) for e in rescued)
+        lines.append(f"- 分割再試行後の OS 内蔵認識で {count}/{len(rescued)} 件を復旧")
+    for event in run.named("file_transcription_gap"):
+        p = event["payload"]
+        lines.append(
+            f"- 未認識区間 {p['interval']}  内 {p['start_sample'] / 16000:.2f}〜{p['end_sample'] / 16000:.2f} 秒。"
+            "録音一覧から議事録作成を再実行してください。"
+        )
+    return lines
+
+
 def _converted_lines(run: RunFacts) -> list[str]:
-    """Qwen3-ASR（transcribe.cpp）に渡す前に 16 kHz・mono に直した区間の数と、元の形式・かかった時間（#3215）。"""
+    """認識器に渡す前に 16 kHz・mono に直した区間の数と、元の形式・かかった時間（#3215）。"""
     converted = [
         found
         for name in ("file_transcription_done", "file_transcription_failed")
@@ -417,7 +435,7 @@ def _converted_lines(run: RunFacts) -> list[str]:
     shapes = sorted({f"{item.get('rate')} Hz・{item.get('channels')} ch" for item in converted})
     seconds = sum(_num([item.get("ms") for item in converted])) / 1000
     return [
-        f"- Qwen3-ASR に渡す前に 16 kHz・mono に直した: {len(converted)} 区間（元は {', '.join(shapes)}。"
+        f"- 認識器に渡す前に 16 kHz・mono に直した: {len(converted)} 区間（元は {', '.join(shapes)}。"
         f"直すのにかかった時間 合計 {seconds:.2f} 秒）"
     ]
 
@@ -464,7 +482,7 @@ def _recovery_lines(run: RunFacts) -> list[str]:
 
 
 def _read_audio_lines(run: RunFacts) -> list[str]:
-    """Qwen3-ASR が音声を読めなかった記録（``file_transcription_failed{phase: read_audio}``）の件数と理由（#3176）。"""
+    """認識器が音声を読めなかった記録（``file_transcription_failed{phase: read_audio}``）の件数と理由（#3176）。"""
     errors: dict[str, int] = {}
     for e in run.named("file_transcription_failed"):
         payload = e.get("payload") or {}

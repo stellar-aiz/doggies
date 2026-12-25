@@ -22,14 +22,14 @@ def _shepherd_asset(name: str, *, ready: bool = True) -> shepherd_setup.Asset:
     return shepherd_setup.Asset(name=name, is_ready=lambda: ready, fetch=Mock())
 
 
-SHEPHERD_ASSETS = ("ggml:kotoba-v2", "gguf:qwen3-asr-0.6b", "whisper.cpp:bin", "chromium")
+SHEPHERD_ASSETS = ("ggml:kotoba-v2", "onnx:haas-ja-v1.5-int8", "whisper.cpp:bin", "chromium")
 
 
 class TestIsSttModel:
     def test_selects_only_stt_models(self):
         assert [name for name in SHEPHERD_ASSETS if shepherd_setup.is_stt_model_asset(name)] == [
             "ggml:kotoba-v2",
-            "gguf:qwen3-asr-0.6b",
+            "onnx:haas-ja-v1.5-int8",
         ]
 
 
@@ -83,7 +83,7 @@ class TestShepherdOnlyFilter:
             for rec in map(json.loads, out.getvalue().splitlines())
             if rec["event"] == "asset_queued"
         ]
-        assert queued == ["ggml:kotoba-v2", "gguf:qwen3-asr-0.6b"]
+        assert queued == ["ggml:kotoba-v2", "onnx:haas-ja-v1.5-int8"]
 
         out.seek(0)
         out.truncate()

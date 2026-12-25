@@ -16,9 +16,9 @@ import sys
 
 # browser extra に属するトップレベルパッケージ名
 # （pyproject.toml の optional-dependencies と対応）。sounddevice は core 依存だが（#2638）、
-# import すると PortAudio を読み込むので、起動経路に載せない対象として同じ検査に残す。transcribe_cpp も core 依存だが
+# import すると PortAudio を読み込むので、起動経路に載せない対象として同じ検査に残す。onnxruntime も core 依存だが
 # （#3170）、import した時点で native を読み込んで初期化するので同じ扱いにする。
-_EXTRAS_PACKAGES = ("playwright", "websockets", "sounddevice", "transcribe_cpp")
+_EXTRAS_PACKAGES = ("playwright", "websockets", "sounddevice", "onnxruntime")
 
 
 def test_importing_cli_does_not_load_extras_packages():

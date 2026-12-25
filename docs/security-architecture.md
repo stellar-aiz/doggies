@@ -22,7 +22,7 @@ flowchart LR
     D["doggies desktop<br/>renderer"]
     R["doggies desktop<br/>Rust 会話監督"]
     C["doggies CLI<br/>(subprocess)"]
-    W["Qwen3-ASR / SpeechAnalyzer<br/>ローカル文字起こし"]
+    W["Haas・Parakeet / SpeechAnalyzer<br/>ローカル文字起こし"]
     S[("OneDrive / Box<br/>ローカル同期フォルダ")]
     D -->|単発コマンドの起動| C
     D -->|会話の操作・状態取得| R
@@ -48,7 +48,9 @@ flowchart LR
 ```
 
 - **desktop に常駐 API サーバーはない。** 単発コマンドは renderer の `desktop/src/lib/doggies.ts` が doggies CLI を子プロセスとして起動し、標準出力を受け取る。Husky・Doberman の会話は `desktop/src-tauri/src/conversation_jobs.rs` の Rust host が CLI 子プロセスを所有し、停止・接続数・終了を監督する。renderer は会話状態の snapshot を取得し、画面の再表示時にも既存の会話状態を再取得できる（登録は `desktop/src-tauri/src/lib.rs`）。inbound のイベントを待ち受ける常駐プロセス（かつての Slack Socket Mode デーモン）は #1217 で廃止済みで、外から doggies を起動する経路は存在しない。
-- **文字起こしは常にローカル完結。** 会議の録音も保存済み音声の取り込みも、会議後に macOS の SpeechAnalyzer（`swift/doggies-speech`）またはローカルのモデルファイルを使う Qwen3-ASR（transcribe.cpp を処理の中に読み込む）で処理する。会議中の逐次文字起こしは廃止した（#3185）。既定では録音だけを行い、利用者が遅延文字起こしを設定した場合は、蓄積した録音を別プロセスでローカル認識する。会議音声がクラウドへ送信される経路は存在しない（#1557 で Gemini 経由の再文字起こしを機能ごと撤去した）。
+- **文字起こしは常にローカル完結。** 会議の録音も保存済み音声の取り込みも、会議後に日本語は Haas、英語は Parakeet を ONNX Runtime で実行する。
+  分割再試行でも認識できない部分だけ、macOS で同言語の資産が導入済みなら SpeechAnalyzer に渡す。
+  補完時に言語資産を取得しない。会議中の逐次文字起こしは廃止した（#3185）。既定では録音だけを行い、利用者が遅延文字起こしを設定した場合は、蓄積した録音を別プロセスでローカル認識する。会議音声がクラウドへ送信される経路は存在しない（#1557 で Gemini 経由の再文字起こしを機能ごと撤去した）。
 - **自動更新機構を持たない。** `desktop/src-tauri/tauri.conf.json5` に updater の設定はなく、更新チェックの通信は発生しない。配布物は GitHub Releases から手動で取得する。
 
 ## 2. ステラアイズのサーバと通信しないことの根拠
@@ -145,7 +147,7 @@ sequenceDiagram
   actor U as 利用者
   participant D as doggies desktop
   participant C as doggies CLI<br/>(利用者 PC)
-  participant W as SpeechAnalyzer / Qwen3-ASR<br/>(ローカル)
+  participant W as SpeechAnalyzer / Haas・Parakeet<br/>(ローカル)
   participant AG as エージェント<br/>(sandbox 内)
   participant S as 同期フォルダ<br/>(OneDrive / Box)
   participant AN as Anthropic / OpenAI

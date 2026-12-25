@@ -136,13 +136,13 @@ describe("global settings composition", () => {
     cleanup()
 
     state.getTranscriptionInUse.mockResolvedValue([
-      { language: "ja", recognizer: "transcribe-cpp:qwen3-asr-0.6b", modelName: "Qwen3-ASR 0.6B Q5_K_M" },
-      { language: "en", recognizer: "transcribe-cpp:qwen3-asr-0.6b", modelName: "Qwen3-ASR 0.6B Q5_K_M" },
+      { language: "ja", recognizer: "onnxruntime:haas-ja-v1.5-int8", modelName: "Haas-ja v1.5 INT8" },
+      { language: "en", recognizer: "onnxruntime:parakeet-tdt-0.6b-v2-int8", modelName: "Parakeet TDT 0.6B v2 INT8" },
     ])
     render(<SettingsPage />)
     const list = await screen.findByLabelText("文字起こしの手段")
-    expect(list.textContent).toContain("日本語の会議Qwen3-ASR 0.6B Q5_K_M")
-    expect(list.textContent).toContain("英語の会議Qwen3-ASR 0.6B Q5_K_M")
+    expect(list.textContent).toContain("日本語の会議Haas-ja v1.5 INT8")
+    expect(list.textContent).toContain("英語の会議Parakeet TDT 0.6B v2 INT8")
     const card = list.closest("[data-slot=card]") as HTMLElement
     // モデルを選ばせない。ボタンはパックの入れ直し（#59）の「ファイルから入れる」だけ。
     expect(within(card).queryAllByRole("button").map((b) => b.textContent)).toEqual(["ファイルから入れる"])

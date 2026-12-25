@@ -75,12 +75,12 @@ describe("ActivationGate", () => {
     expect(screen.queryByText("app")).toBeNull()
   })
 
-  it("起動時に通れば子を描く。依存を入れ終えた PC では入れ直さない", async () => {
+  it("起動時に通れば子を描く。旧同意があっても同梱パックの不足を確認する", async () => {
     setup.consentGiven = true
     activation.runActivationStatus.mockResolvedValue(status({ allowed: true, files: [{ file: "a.json", result: "ok" }] }))
     render(<ActivationGate><p>app</p></ActivationGate>)
     await screen.findByText("app")
-    expect(setup.installFromPack).not.toHaveBeenCalled()
+    await waitFor(() => expect(setup.installFromPack).toHaveBeenCalledWith("C:/app/resources/deps-pack"))
   })
 
   it("確かめる処理が結果を返さなければ、通さずに理由を出す", async () => {

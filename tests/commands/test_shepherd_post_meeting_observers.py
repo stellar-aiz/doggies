@@ -127,7 +127,7 @@ async def test_completed_post_meeting_records_stages_intervals_and_where_minutes
     names = _names(runlog)
     stages = [e["payload"]["step"] for e in _events(runlog) if e["event"] == "post_meeting_stage"]
     assert stages == ["transcription", "minutes"]
-    assert names.count("file_transcription_interval_done") == 3 and "file_transcription_finalized" in names
+    assert names.count("file_transcription_interval_done") == 2 and "file_transcription_finalized" in names
     saved = next(e["payload"]["path"] for e in _events(runlog) if e["event"] == "post_meeting_minutes_saved")
     assert saved.startswith("1_Communication/Minutes/") and not saved.startswith(str(tmp_path))
     assert any(isinstance(e, ev.PostMeetingCompleted) for e in collected)
@@ -140,7 +140,7 @@ async def test_all_intervals_failing_stops_at_transcription_with_reason(tmp_path
         tmp_path, monkeypatch, wire=io.StringIO(), claude=_FakeClaude(), fail_transcription=True
     )
     names = _names(runlog)
-    assert names.count("file_transcription_interval_failed") == 3
+    assert names.count("file_transcription_interval_failed") == 2
     assert [e["payload"]["step"] for e in _events(runlog) if e["event"] == "post_meeting_stage"] == ["transcription"]
     assert "post_meeting_no_input" in names and "post_meeting_minutes_saved" not in names
     assert any(isinstance(e, ev.PostMeetingFailed) for e in collected)
@@ -711,7 +711,7 @@ def test_doctor_facts_show_the_model_the_setting_put_first(tmp_path):
         "chunk_seconds": 20,
         "chosen": "whisper-cli:medium-q5_0",
         "requested": "medium-q5_0",
-        "candidates": ["doggies-speech", "whisper-cli:medium-q5_0", "transcribe-cpp:qwen3-asr-0.6b"],
+        "candidates": ["doggies-speech", "whisper-cli:medium-q5_0", "onnxruntime:qwen3-asr-0.6b"],
         "unready": [],
         "dropped": [],
     }
@@ -735,15 +735,15 @@ def test_doctor_facts_say_the_recognizer_was_not_recorded_for_old_runs(tmp_path)
 def test_doctor_facts_show_the_in_process_runtime_and_its_breakdown(tmp_path):
     """#3170: 処理の中に読み込んだ実行基盤と、その計算時間の内訳（読み込みは 1 区間だけ）。"""
     tcpp = _interval(
-        0, engine="transcribe-cpp", priority="not_lowered", load_ms=250.0, mel_ms=4.0, encode_ms=2000.0, decode_ms=96.0
+        0, engine="onnxruntime", priority="not_lowered", load_ms=250.0, mel_ms=4.0, encode_ms=2000.0, decode_ms=96.0
     )
     del tcpp["total_ms"]
-    later = _interval(20, engine="transcribe-cpp", priority="not_lowered", mel_ms=4.0, encode_ms=2000.0, decode_ms=0.0)
+    later = _interval(20, engine="onnxruntime", priority="not_lowered", mel_ms=4.0, encode_ms=2000.0, decode_ms=0.0)
     del later["total_ms"], later["load_ms"]
     loaded = {
-        "runtime": "transcribe-cpp",
+        "runtime": "onnxruntime",
         "version": "0.4.2",
-        "recognizer": "transcribe-cpp:kotoba-v2",
+        "recognizer": "onnxruntime:kotoba-v2",
         "model_file": "ggml-kotoba-whisper-v2.0-q5_0.bin",
         "backends": ["CPU"],
         "threads": 6,
@@ -766,7 +766,7 @@ def test_doctor_facts_show_the_in_process_runtime_and_its_breakdown(tmp_path):
     ]
     _write_run(tmp_path, "20261113-110000-post-meeting", events, {"status": "completed"})
     text = doctor_facts.render(tmp_path, limit=1, applog=None, repo=None)
-    assert "処理の中で読み込んだ実行基盤: transcribe-cpp 0.4.2（transcribe-cpp:kotoba-v2" in text
+    assert "処理の中で読み込んだ実行基盤: onnxruntime 0.4.2（onnxruntime:kotoba-v2" in text
     assert "優先度 下げていない（処理の中で動かすため。POSIX では戻せない）" in text
     # 計算 = mel + encode + decode の和（4104 ms）、読み込みは 1 区間だけ
     assert "計算（whisper-cli は total − load、transcribe.cpp は mel + encode + decode）: 4 秒" in text
@@ -782,7 +782,7 @@ def test_doctor_facts_show_unfinished_intervals_and_whether_the_run_was_aborted(
         {"status": "failed"},
     )
     unfinished = {
-        "recognizer": "transcribe-cpp:kotoba-v2",
+        "recognizer": "onnxruntime:kotoba-v2",
         "decision": "skipped",
         "run_id": "20261113-100000-post-meeting",
     }
@@ -808,8 +808,8 @@ def test_doctor_facts_show_unfinished_intervals_and_whether_the_run_was_aborted(
     ]
     _write_run(tmp_path, "20261113-110000-post-meeting", events, {"status": "completed"})
     text = doctor_facts.render(tmp_path, limit=1, applog=None, repo=None)
-    assert "前回終わらなかった手段**: transcribe-cpp:kotoba-v2（区間 20-40" in text
-    assert "前回終わらなかった手段**: transcribe-cpp:kotoba-v2（区間 40-60" in text
+    assert "前回終わらなかった手段**: onnxruntime:kotoba-v2（区間 20-40" in text
+    assert "前回終わらなかった手段**: onnxruntime:kotoba-v2（区間 40-60" in text
     assert text.count("始めた run は利用者の中断で終わった") == 3
     assert "（区間 60-80" in text
     assert "代わりの手段がそろっていないので、飛ばさずにその手段をもう一度試した" in text
@@ -827,12 +827,12 @@ def test_doctor_facts_count_removed_special_tokens(tmp_path):
         (
             "2026-11-14T09:00:10.000",
             "file_transcription_done",
-            {"engine": "transcribe-cpp", "chars": 7, "removed_tokens": ["endoftext"], "dropped_chars": 29},
+            {"engine": "onnxruntime", "chars": 7, "removed_tokens": ["endoftext"], "dropped_chars": 29},
         ),
         (
             "2026-11-14T09:00:20.000",
             "file_transcription_done",
-            {"engine": "transcribe-cpp", "chars": 9, "removed_tokens": [], "dropped_chars": 0},
+            {"engine": "onnxruntime", "chars": 9, "removed_tokens": [], "dropped_chars": 0},
         ),
     ]
     _write_run(tmp_path, "20261114-090000-listen", events, {"status": "completed"})
@@ -841,7 +841,7 @@ def test_doctor_facts_count_removed_special_tokens(tmp_path):
 
 
 def test_doctor_facts_count_converted_intervals(tmp_path):
-    """#3215 AC-3: Qwen3-ASR に渡す前に 16 kHz・mono に直した区間の数と、元の形式・かかった時間を出す。 # [LOGIC]"""
+    """#3215 AC-3: 認識器に渡す前に 16 kHz・mono に直した区間の数と、元の形式・かかった時間を出す。 # [LOGIC]"""
     converted = {"rate": 48_000, "channels": 2, "ms": 12.5}
     events = [
         ("2026-11-14T10:00:03.300", "file_transcription_started", {"session": SESSION, "intervals": 3}),
@@ -849,7 +849,7 @@ def test_doctor_facts_count_converted_intervals(tmp_path):
             "2026-11-14T10:00:10.000",
             "file_transcription_done",
             {
-                "engine": "transcribe-cpp",
+                "engine": "onnxruntime",
                 "chars": 7,
                 "removed_tokens": [],
                 "dropped_chars": 0,
@@ -860,7 +860,7 @@ def test_doctor_facts_count_converted_intervals(tmp_path):
             "2026-11-14T10:00:20.000",
             "file_transcription_failed",
             {
-                "engine": "transcribe-cpp",
+                "engine": "onnxruntime",
                 "phase": "run",
                 "removed_tokens": [],
                 "dropped_chars": 0,
@@ -870,13 +870,13 @@ def test_doctor_facts_count_converted_intervals(tmp_path):
         (
             "2026-11-14T10:00:30.000",
             "file_transcription_done",
-            {"engine": "transcribe-cpp", "chars": 9, "removed_tokens": [], "dropped_chars": 0, "converted_from": None},
+            {"engine": "onnxruntime", "chars": 9, "removed_tokens": [], "dropped_chars": 0, "converted_from": None},
         ),
     ]
     _write_run(tmp_path, "20261114-100000-listen", events, {"status": "completed"})
     text = doctor_facts.render(tmp_path, limit=5, applog=None, repo=None)
     assert (
-        "- Qwen3-ASR に渡す前に 16 kHz・mono に直した: 2 区間（元は 48000 Hz・2 ch。直すのにかかった時間 合計 0.03 秒）"
+        "- 認識器に渡す前に 16 kHz・mono に直した: 2 区間（元は 48000 Hz・2 ch。直すのにかかった時間 合計 0.03 秒）"
         in text
     )
 
@@ -888,7 +888,7 @@ def test_doctor_facts_say_nothing_when_nothing_was_converted(tmp_path):
         (
             "2026-11-14T10:00:10.000",
             "file_transcription_done",
-            {"engine": "transcribe-cpp", "chars": 7, "converted_from": None},
+            {"engine": "onnxruntime", "chars": 7, "converted_from": None},
         ),
     ]
     _write_run(tmp_path, "20261114-100000-listen", events, {"status": "completed"})
@@ -903,8 +903,8 @@ def test_doctor_facts_show_how_the_recording_was_cut(tmp_path):
         "model": "qwen3-asr-0.6b",
         "chunking": "snap_to_silence",
         "chunk_seconds": 25,
-        "chosen": "transcribe-cpp:qwen3-asr-0.6b",
-        "candidates": ["doggies-speech", "transcribe-cpp:qwen3-asr-0.6b"],
+        "chosen": "onnxruntime:qwen3-asr-0.6b",
+        "candidates": ["doggies-speech", "onnxruntime:qwen3-asr-0.6b"],
         "unready": [],
         "dropped": [],
     }

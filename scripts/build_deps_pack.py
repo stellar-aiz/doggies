@@ -30,7 +30,7 @@ from doggies.commands import plugin as plugin_cmd
 from doggies.commands.console_encoding import harden_console_streams
 from doggies.commands.install import _download_file
 from doggies.commands.shepherd import setup as shepherd_setup
-from doggies.models.transcription import MODELS
+from doggies.models.transcription import MODELS, ModelState, model_state
 from doggies.services.plugin_store import PluginError
 
 
@@ -129,6 +129,17 @@ def build(out: Path, plugins: list[Path], models_from: Path | None) -> dict[str,
     return {"models": models, "plugins": placed}
 
 
+def verify_models(pack: Path) -> None:
+    """以前作ったパックに旧モデルや不足・破損があれば配布を止める。"""
+    root = pack / shepherd_setup.PACK_MODELS_DIR
+    expected = {Path(MODELS[k].file): MODELS[k] for k in shepherd_setup.resolve_model_keys()}
+    actual = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
+    if actual != set(expected) or any(
+        model_state(model, root / path) is not ModelState.READY for path, model in expected.items()
+    ):
+        raise SystemExit("標準モデルと一致しません。既存パックを別の場所に退避し、現行版で作り直してください。")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="依存パック（models/ と plugins/）を作る（#59）")
     parser.add_argument("--out", type=Path, required=True, help="作るフォルダ（無いか空であること）")
@@ -141,10 +152,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="ダウンロードせずにモデルを写す元のフォルダ（<dir>/<ファイル名>）",
     )
+    parser.add_argument("--verify", action="store_true", help="既存パックのモデルを通信せず検査する")
     args = parser.parse_args(argv)
     # 進捗の日本語を、コンソールの文字コードが UTF-8 でない Windows（CI のランナーは cp1252）でも出せるようにする。
     # doggies の CLI の入口と同じ seam。
     harden_console_streams()
+    if args.verify:
+        verify_models(args.out.resolve())
+        return 0
     result = build(args.out.resolve(), args.plugin, args.models_from)
     print(f"依存パックを作りました: {args.out.resolve()}")
     for name in result["models"]:

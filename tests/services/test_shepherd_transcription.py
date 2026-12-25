@@ -7,17 +7,31 @@ import pytest
 
 from doggies.services import shepherd_transcription as st
 from doggies.models.transcription import FileRun
-from tests.sized_file_fixtures import make_sized_file
 
 
-def _use(monkeypatch, transcribe):
-    """区間の転写を差し替える。本文（str / None）を返す偽物は transcribe.cpp の結果として包む。"""
+def _use(monkeypatch, transcribe, *, fixed_chunks=True):
+    """区間の転写を差し替える。本文（str / None）を返す偽物は ONNX Runtime の結果として包む。"""
 
     async def run_file(audio, language="ja", *, recognizers=None, **_):
         result = await transcribe(audio)
-        return result if isinstance(result, FileRun) else FileRun(result, "transcribe-cpp")
+        return result if isinstance(result, FileRun) else FileRun(result, "onnxruntime")
 
     monkeypatch.setattr(st.file_transcription, "run_file", run_file)
+    if fixed_chunks and st.file_transcription.plan.__module__ == st.file_transcription.__name__:
+        # 中断再開の試験は従来の固定20秒を使う。言語別の切り方は別途確認する。
+        import dataclasses
+
+        original = st.file_transcription.plan
+
+        def fixed(language):
+            plan = original(language)
+            return dataclasses.replace(
+                plan, candidates=tuple(dataclasses.replace(r, chunking=FIXED_20) for r in plan.candidates)
+            )
+
+        from doggies.models.transcription import FIXED_20
+
+        monkeypatch.setattr(st.file_transcription, "plan", fixed)
 
 
 def _audio(path, frames=45):
@@ -155,11 +169,11 @@ _TIMINGS = {"mel_ms": 1.52, "encode_ms": 192.76, "decode_ms": 1.05}
 
 
 def _fake_recognizer(fail_stems=()):
-    """transcribe.cpp と同じ観測値（スレッド数・時間の内訳）を返す偽の転写。"""
+    """ONNX Runtime と同じ観測値（スレッド数・時間の内訳）を返す偽の転写。"""
 
     async def transcribe(chunk):
         text = None if chunk.stem in fail_stems else f"発言{chunk.stem}"
-        return FileRun(text, "transcribe-cpp", threads=4, priority="below_normal", timings_ms=dict(_TIMINGS))
+        return FileRun(text, "onnxruntime", threads=4, priority="below_normal", timings_ms=dict(_TIMINGS))
 
     return transcribe
 
@@ -186,7 +200,7 @@ async def test_each_interval_records_time_load_and_breakdown(tmp_path, monkeypat
     assert [(d["start_frame"], d["end_frame"]) for d in done] == [(0, 20), (40, 45)]
     assert [(f["start_frame"], f["ok"]) for f in failed] == [(20, False)]
     first = done[0]
-    assert first["ok"] is True and first["engine"] == "transcribe-cpp" and first["threads"] == 4
+    assert first["ok"] is True and first["engine"] == "onnxruntime" and first["threads"] == 4
     assert first["priority"] == "below_normal" and first["audio_s"] == 20.0
     # 失敗した区間にも、実際に使ったスレッド数と優先度が残る（#2987 AC-4）
     assert failed[0]["threads"] == 4 and failed[0]["priority"] == "below_normal"
@@ -266,16 +280,17 @@ async def test_model_is_fixed_when_transcription_starts(tmp_path, monkeypatch):
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja"}), post, FIXED_20)
+    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
     plans = iter([_fixed_row_plan(speech, qwen, unready=(speech,))])
     monkeypatch.setattr(st.file_transcription, "plan", lambda language: next(plans))  # 2 回目を読めば落ちる
     used: list[list[str]] = []
 
     async def run_file(audio, language="ja", *, recognizers, **_):
         used.append([rec.id for rec in recognizers])
-        return FileRun(f"発言{audio.stem}", "transcribe-cpp", model="qwen3-asr-0.6b")
+        return FileRun(f"発言{audio.stem}", "onnxruntime", model="haas-ja-v1.5-int8")
 
     monkeypatch.setattr(st.file_transcription, "run_file", run_file)
+
     audio = tmp_path / "20261105-100000" / "audio.wav"
     audio.parent.mkdir()
     _audio(audio)
@@ -286,11 +301,11 @@ async def test_model_is_fixed_when_transcription_starts(tmp_path, monkeypatch):
     recognizers = next(e["payload"] for e in events if e["event"] == "file_transcription_recognizers")
     started = next(e["payload"] for e in events if e["event"] == "file_transcription_started")
     finalized = next(e["payload"] for e in events if e["event"] == "file_transcription_finalized")
-    assert recognizers["chosen"] == qwen.id and recognizers["model"] == "qwen3-asr-0.6b"
+    assert recognizers["chosen"] == qwen.id and recognizers["model"] == "haas-ja-v1.5-int8"
     for payload in (started, finalized):
-        assert payload["model"] == "qwen3-asr-0.6b" and payload["model_file"] == "Qwen3-ASR-0.6B-Q5_K_M.gguf"
+        assert payload["model"] == "haas-ja-v1.5-int8" and payload["model_file"] == "haas-ja-v1.5-int8/encoder.onnx"
     done = [e["payload"]["model"] for e in events if e["event"] == "file_transcription_interval_done"]
-    assert done == ["qwen3-asr-0.6b"] * 3
+    assert done == ["haas-ja-v1.5-int8"] * 3
 
 
 @pytest.mark.asyncio
@@ -302,7 +317,7 @@ async def test_os_speech_chosen_records_no_model_and_doctor_renders_it(tmp_path,
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja"}), post, FIXED_20)
+    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
     monkeypatch.setattr(st.file_transcription, "plan", lambda language: _fixed_row_plan(speech, qwen))
     _use(monkeypatch, lambda chunk: _text(chunk.stem))
     audio = tmp_path / "20261105-110000" / "audio.wav"
@@ -324,7 +339,7 @@ async def test_os_speech_chosen_records_no_model_and_doctor_renders_it(tmp_path,
 
 @pytest.mark.asyncio
 async def test_interval_record_names_the_model_of_the_recognizer_that_processed_it(tmp_path, monkeypatch):
-    """#3217: OS 内蔵の認識が代表の行で、1 区間だけ Qwen3-ASR が処理した → その区間の記録は Qwen3-ASR のモデル。
+    """#3217: OS 内蔵の認識が代表の行で、1 区間だけ Haas-ja が処理した → その区間の記録は Haas-ja のモデル。
 
     開始・終了の記録は代表の行（``null``）のまま。doctor は両方を出す（どちらかに丸めない）。本物の
     ``file_transcription.run_file`` を通し、実行基盤の差し込みだけを偽物にする。 # [LOGIC]
@@ -338,19 +353,17 @@ async def test_interval_record_names_the_model_of_the_recognizer_that_processed_
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja"}), post, FIXED_20)
+    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
     monkeypatch.setattr(ft, "plan", lambda language: _fixed_row_plan(speech, qwen))
 
     async def os_speech(path, locale="ja-JP", *, timeout=None):
         return None if path.stem == "20-40" else f"内蔵{path.stem}"  # 2 区間目だけ空 → 次の手段へ
 
     async def qwen_run(path, language, rec, held):
-        return FileRun(f"qwen{path.stem}", "transcribe-cpp")
+        return FileRun(f"qwen{path.stem}", "onnxruntime")
 
     monkeypatch.setattr(ft.speech_analyzer, "transcribe_audio", os_speech)
-    monkeypatch.setitem(
-        ft._RUNTIMES, "transcribe-cpp", dataclasses.replace(ft._RUNTIMES["transcribe-cpp"], run=qwen_run)
-    )
+    monkeypatch.setitem(ft._RUNTIMES, "onnxruntime", dataclasses.replace(ft._RUNTIMES["onnxruntime"], run=qwen_run))
     audio = tmp_path / "20261105-120000" / "audio.wav"
     audio.parent.mkdir()
     _audio(audio)
@@ -361,7 +374,7 @@ async def test_interval_record_names_the_model_of_the_recognizer_that_processed_
     done = [e["payload"] for e in events if e["event"] == "file_transcription_interval_done"]
     assert [(d["engine"], d["model"]) for d in done] == [
         ("doggies-speech", None),
-        ("transcribe-cpp", "qwen3-asr-0.6b"),
+        ("onnxruntime", "haas-ja-v1.5-int8"),
         ("doggies-speech", None),
     ]
     started = next(e["payload"] for e in events if e["event"] == "file_transcription_started")
@@ -369,7 +382,7 @@ async def test_interval_record_names_the_model_of_the_recognizer_that_processed_
     report = doctor_facts.render(tmp_path, limit=1, applog=None, repo=None)
     assert (
         "文字起こしのモデル: なし（モデルのファイルを持たない手段。OS 内蔵の認識）。"
-        "予備の手段が処理した区間のモデル: qwen3-asr-0.6b"
+        "予備の手段が処理した区間のモデル: haas-ja-v1.5-int8"
     ) in report
 
 
@@ -387,9 +400,10 @@ async def test_recognition_reads_the_meeting_language_from_the_session(tmp_path,
 
     async def run_file(audio, language="ja", *, recognizers=None, **_):
         languages.append(language)
-        return FileRun("spoken", "transcribe-cpp")
+        return FileRun("spoken", "onnxruntime")
 
     monkeypatch.setattr(st.file_transcription, "run_file", run_file)
+
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         assert (await st.transcribe_session_audio(audio)).complete
     events = _events(runlog)
@@ -455,7 +469,7 @@ def _identity_before_3176(audio, plan):
     import hashlib
     import json
 
-    model = next(rec.model for rec in plan.candidates if rec.model is not None)
+    model = "qwen3-asr-0.6b"
     paths = [path for rec in plan.candidates for path in st.file_transcription.required_paths(rec)]
     resources = []
     for path in paths:
@@ -476,9 +490,9 @@ def _identity_before_3176(audio, plan):
 
 
 def _resources(monkeypatch, tmp_path, *, speech: bool, qwen: bool):
-    """doggies-speech と Qwen3-ASR のモデルの有無を作る（実在するものだけが identity に入る）。"""
+    """doggies-speech と Haas-ja のモデルの有無を作る（実在するものだけが identity に入る）。"""
     from doggies.models import transcription as transcription_models
-    from doggies.services import speech_analyzer, transcribe_cpp
+    from doggies.services import speech_analyzer, onnx_speech
 
     bins = tmp_path / "bin"
     bins.mkdir(exist_ok=True)
@@ -487,11 +501,10 @@ def _resources(monkeypatch, tmp_path, *, speech: bool, qwen: bool):
         speech_bin.write_bytes(b"bin")
     monkeypatch.setattr(speech_analyzer, "find_binary", lambda: speech_bin if speech else None)
     monkeypatch.setattr(speech_analyzer, "is_available", lambda: speech)
-    monkeypatch.setattr(transcribe_cpp, "installed", lambda: True)
+    monkeypatch.setattr(onnx_speech, "installed", lambda: True)
     monkeypatch.setattr(transcription_models, "model_dir", lambda: tmp_path / "models")
     if qwen:
-        model = transcription_models.MODELS["qwen3-asr-0.6b"]
-        make_sized_file(tmp_path / "models" / model.file, model.size)  # 取得済みとみなす大きさ（sparse file）
+        monkeypatch.setattr(st.file_transcription, "require_model", lambda *args, **kwargs: None)
 
 
 @pytest.mark.parametrize("speech", [True, False])
@@ -501,12 +514,9 @@ def test_identity_follows_the_representative_row(tmp_path, monkeypatch, speech):
     audio = tmp_path / "audio.wav"
     _audio(audio)
     plan = st.file_transcription.plan("ja")
-    assert plan.chosen is not None and plan.chosen.runtime == ("doggies-speech" if speech else "transcribe-cpp")
-    assert plan.model == plan.chosen.model
-    if speech:  # OS 内蔵の認識が代表の行。変更前は候補の Qwen3-ASR の名前で照合していた
-        assert st._identity(audio, plan) != _identity_before_3176(audio, plan)
-    else:  # Qwen3-ASR が代表の行なら、行も資源も同じ（whisper-cli の資源は数えなくなった）
-        assert st._identity(audio, plan) == _identity_before_3176(audio, plan)
+    assert plan.chosen and plan.chosen.runtime == "onnxruntime"
+    assert plan.model == "haas-ja-v1.5-int8"
+    assert st._identity(audio, plan) != _identity_before_3176(audio, plan)
 
 
 @pytest.mark.asyncio
@@ -552,7 +562,7 @@ async def test_recognizers_are_recorded_with_what_was_left_out_and_why(tmp_path,
     audio = tmp_path / "20261113-110000" / "audio.wav"
     audio.parent.mkdir()
     _audio(audio, frames=1)
-    _use(monkeypatch, _fake_recognizer())
+    _use(monkeypatch, _fake_recognizer(), fixed_chunks=False)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         await st.transcribe_session_audio(audio)
     events = _events(runlog)
@@ -561,16 +571,16 @@ async def test_recognizers_are_recorded_with_what_was_left_out_and_why(tmp_path,
     assert names.index("file_transcription_recognizers") < names.index("file_transcription_started")
     payload = next(e["payload"] for e in events if e["event"] == "file_transcription_recognizers")
     assert payload["purpose"] == "post_meeting" and payload["language"] == "ja"
-    assert payload["candidates"] == ["doggies-speech", "transcribe-cpp:qwen3-asr-0.6b"]
-    # 1 つもそろっていない（Qwen3-ASR のモデルは未取得。#3172 AC-3）。代表の行は候補の先頭（#3217）。
-    assert payload["chosen"] is None and payload["model"] is None
-    assert (payload["chunking"], payload["chunk_seconds"]) == ("fixed", 20)
+    assert payload["candidates"] == ["onnxruntime:haas-ja-v1.5-int8", "doggies-speech"]
+    # 1 つもそろっていない（Haas-ja のモデルは未取得。#3172 AC-3）。代表の行は候補の先頭（#3217）。
+    assert payload["chosen"] is None and payload["model"] == "haas-ja-v1.5-int8"
+    assert (payload["chunking"], payload["chunk_seconds"]) == ("snap_to_silence", 25)
     assert [(u["id"], u["fetchable"]) for u in payload["unready"]] == [
+        ("onnxruntime:haas-ja-v1.5-int8", True),
         ("doggies-speech", False),
-        ("transcribe-cpp:qwen3-asr-0.6b", True),
     ]
-    assert "doggies deps ensure --stt-models" in payload["unready"][1]["reason"]
-    assert payload["dropped"] == [] and "requested" not in payload
+    assert "doggies deps ensure --stt-models" in payload["unready"][0]["reason"]
+    assert len(payload["dropped"]) == 1 and "requested" not in payload
 
 
 # ---- #3175: 切る位置をいちばん静かな所に寄せる切り方 ----------------------------------------
@@ -584,14 +594,14 @@ def _snap_plan(seconds=4):
     from doggies.models.transcription import Chunking, Plan, Purpose, Recognizer
 
     post = frozenset({Purpose.POST_MEETING})
-    row = Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja"}), post, Chunking("snap_to_silence", seconds))
+    row = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, Chunking("snap_to_silence", seconds))
     return Plan(Purpose.POST_MEETING, "ja", (row,), (), ())
 
 
 def _fixed_plan():
     from doggies.models.transcription import FIXED_20, Plan, Purpose, Recognizer
 
-    row = Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja"}), frozenset({Purpose.POST_MEETING}), FIXED_20)
+    row = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), frozenset({Purpose.POST_MEETING}), FIXED_20)
     return Plan(Purpose.POST_MEETING, "ja", (row,), (), ())
 
 
@@ -741,7 +751,7 @@ def test_fixed_and_snapped_rows_do_not_share_partial_results(tmp_path):
         "audio": st._hash_file(audio),
         "language": "ja",
         "chunk_seconds": 20,
-        "model": "qwen3-asr-0.6b",
+        "model": "haas-ja-v1.5-int8",
         "resources": [
             (str(p), p.stat().st_size, p.stat().st_mtime_ns)
             for p in st.file_transcription.required_paths(fixed.candidates[0])

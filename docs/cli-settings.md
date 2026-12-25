@@ -50,7 +50,10 @@ doggies project import /path/to/folder --restructure --only 決算書.pdf
 文字起こし設定の注意:
 
 - `whisper.model` は旧 whisper.cpp 用の日本語モデルの設定として残るが、
-  現行の会議後認識は OS 内蔵の認識、無ければ Qwen3-ASR を使う。
+  会議後認識には録音開始時の言語で日本語は Haas-ja v1.5、英語は Parakeet TDT 0.6B v2 を使う。
+  標準モデルが不足している場合は、設定から依存パックを入れるか、
+  通信できる環境で `doggies deps ensure --stt-models` を実行する。
+  旧 Qwen のファイルは自動削除しない。
   desktop はこの旧モデルを選ばせない。`get --json` の `in_use` が会議の言語ごとの
   実際の手段（`language`・`recognizer`・`model_name`）を示す。
   手段が無ければ `recognizer` は `null`、OS 内蔵なら `model_name` は `null`。

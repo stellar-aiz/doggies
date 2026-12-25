@@ -465,23 +465,21 @@ version = "4.0.0"
         分からないと「重複して申告している」と読まれる。**scope は両方 required のまま**で、
         platform ごとに SBOM を分けない（過大申告は安全側）。
         """
-        forks = [c for c in _by_eco(sbom, "pypi") if c["name"] == "onnxruntime"]
+        forks = [c for c in _by_eco(sbom, "pypi") if c["name"] == "magika"]
         assert len(forks) == 2, "resolution fork の片方が消えている"
         assert {c["scope"] for c in forks} == {"required"}
         markers = {c["version"]: _prop(c, "doggies:resolution-markers") or "" for c in forks}
         assert all(markers.values()), "どの fork で入ったかが読めない"
-        assert "sys_platform == 'win32'" in markers["1.20.1"]
-        assert "sys_platform != 'win32'" in markers["1.26.0"]
+        assert "sys_platform == 'win32'" in markers["0.6.2"]
+        assert "sys_platform != 'win32'" in markers["0.6.3"]
 
-    def test_the_windows_only_closure_reaches_the_sbom(self, sbom):
-        """win32 fork の先（``sympy`` / ``coloredlogs`` 系）が ``required`` に載る。 # [LOGIC]
-
-        Windows sidecar に実際に同梱されているのに SBOM から抜けていた 5 件。#2158 の
-        ``cryptography`` と同じ系で、``--diff-bundle`` の方向 1 として観測された。
-        """
-        pypi = {c["name"]: c["scope"] for c in _by_eco(sbom, "pypi")}
-        for name in ("coloredlogs", "humanfriendly", "pyreadline3", "sympy", "mpmath"):
-            assert pypi.get(name) == "required", f"{name} が出荷集合に無い"
+    def test_cpu_runtime_is_shared_by_both_platforms(self, sbom):
+        """両 OS で同版を同梱し、旧認識器専用の依存を残さない。"""
+        packages = {c["name"]: c for c in _by_eco(sbom, "pypi")}
+        assert packages["onnxruntime"]["version"] == "1.32.0"
+        for name in ("onnxruntime", "onnx-asr", "numpy"):
+            assert packages[name]["scope"] == "required"
+        assert not {"transcribe-cpp", "transcribe-cpp-native", "coloredlogs"} & packages.keys()
 
     def test_cryptography_ships_via_mcp_crypto(self, sbom):
         """実 lockfile で ``cryptography`` が ``required`` に載る。 # [LOGIC]"""
@@ -1698,20 +1696,21 @@ class TestBundledLicensesAreDeclaredAtThePin:
             "src/doggies/models/transcription.py (MODELS の license)"
         )
 
-    def test_default_qwen_model_is_counted_with_its_license(self, sbom):
-        """#3172 AC-7: 既定のモデル Qwen3-ASR が、Apache-2.0 とともに既定の取得物（required）として数えられる。
+    def test_language_models_counted_with_licenses(self, sbom):
+        from doggies.models.transcription import MODELS, STANDARD_FILES
 
-        # [LOGIC]
-        """
-        qwen = {c["name"]: c for c in _by_eco(sbom, "model")}["gguf:qwen3-asr-0.6b"]
-        assert qwen["licenses"] == [{"license": {"id": "Apache-2.0"}}]
-        assert qwen["scope"] == "required"
-        assert _prop(qwen, "doggies:default-fetch") == "true"
-        assert _prop(qwen, "doggies:size-bytes") == "645356192"
-        assert qwen["hashes"] == [
-            {"alg": "SHA-256", "content": "062a7bcb18675c2fe5ffd0e8b354eac6a1ceada9b2af9ef7168746ae16b54358"}
-        ]
-        assert "/resolve/main/" not in (_prop(qwen, "doggies:url") or "")
+        assets = {c["name"]: c for c in _by_eco(sbom, "model")}
+        for group, keys in STANDARD_FILES.items():
+            for key in keys:
+                model = MODELS[key]
+                item = assets["onnx:" + key]
+                assert item["licenses"] == [
+                    {"license": {"id": "Apache-2.0" if group.startswith("haas") else "CC-BY-4.0"}}
+                ]
+                assert item["scope"] == "required" and _prop(item, "doggies:default-fetch") == "true"
+                assert _prop(item, "doggies:size-bytes") == str(model.size)
+                assert item["hashes"] == [{"alg": "SHA-256", "content": model.sha256}]
+                assert _prop(item, "doggies:url") == model.url
         others = [c for c in _by_eco(sbom, "model") if c["name"].startswith("ggml:")]
         assert others and all("hashes" not in c for c in others), "既存の 7 種には hash を載せない（動きを変えない）"
 

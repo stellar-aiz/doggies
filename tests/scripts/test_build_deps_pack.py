@@ -30,7 +30,7 @@ build_deps_pack = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build_deps_pack)
 
 CONTENT = b"fake-qwen3-asr-model"
-KEY = "qwen3-asr-0.6b"
+KEY = next(name for name, model in MODELS.items() if model.file.endswith("/encoder.onnx"))
 _GIT = ["git", "-c", "user.email=pack-test@example.com", "-c", "user.name=pack-test"]
 
 
@@ -45,7 +45,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def fake_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    model = dataclasses.replace(MODELS[KEY], size=len(CONTENT), sha256=hashlib.sha256(CONTENT).hexdigest())
+    model = dataclasses.replace(
+        MODELS[KEY], file="encoder.onnx", size=len(CONTENT), sha256=hashlib.sha256(CONTENT).hexdigest()
+    )
+    monkeypatch.setattr(shepherd_setup, "resolve_model_keys", lambda: [KEY])
     monkeypatch.setitem(MODELS, KEY, model)
     monkeypatch.setattr(shepherd_setup, "model_dir", lambda: tmp_path / "models-dir")
     monkeypatch.setattr(shepherd_setup, "_download_file", Mock(side_effect=AssertionError("通信した")))
@@ -165,3 +168,18 @@ def test_untracked_folder_inside_another_repo_is_refused(tmp_path: Path, fake_mo
     with pytest.raises(SystemExit, match="追跡しているファイルがありません"):
         build_deps_pack.main(["--out", str(out), "--plugin", str(plugin), "--models-from", str(fake_model)])
     assert list((tmp_path / "dist").iterdir()) == []
+
+
+def test_reused_fat_pack_requires_exact_current_files(fake_model, tmp_path):
+    pack = tmp_path / "pack"
+    build_deps_pack.build(pack, [], fake_model)
+    build_deps_pack.verify_models(pack)
+    old = pack / "models" / "old.gguf"
+    old.write_bytes(b"old")
+    with pytest.raises(SystemExit, match="退避"):
+        build_deps_pack.verify_models(pack)
+    assert old.read_bytes() == b"old"
+    old.unlink()
+    (pack / "models" / MODELS[KEY].file).write_bytes(b"!" * len(CONTENT))
+    with pytest.raises(SystemExit, match="退避"):
+        build_deps_pack.verify_models(pack)
