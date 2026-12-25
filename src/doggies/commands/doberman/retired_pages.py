@@ -14,6 +14,7 @@ from doggies.commands.session_lock import pinned_directory
 from doggies.domain.doberman import index_page
 
 RULE = 6
+REASON = "retired_index"
 ID = re.compile(r"r6:(minutes|work|data|routine):([0-9a-f]{64})")
 KINDS = ("minutes", "work", "data", "routine")
 
@@ -74,7 +75,7 @@ def inspect_page(project: Path, kind: str, confirmed: bool, selected: str | None
                 raise database.Refused("changed")
             _verified(project, kind, data)
             if selected is None:
-                return "candidate", dict(entry, id=ident, kind="file", reason="retired_index")
+                return "candidate", dict(entry, id=ident, kind="file", reason=REASON)
             if _read(parent, fd)[1] != token:
                 raise database.Refused("changed")
             pinned_files.unlink(parent, fd, index_page.NAME)

@@ -358,6 +358,8 @@ def test_ids_outside_the_rule_paths_are_refused(tmp_path):
         f"r3:{ts['a']}:../../../outside.txt",
         f"r2:{ts['a']}:transcript.txt",
         "r9:20260101-000000:audio.wav",
+        f"r07:{ts['c']}:audio.wav",  # 番号の綴り違い
+        f"r6:{ts['c']}:audio.wav",  # パスの形を持たない規則
         "r4:../husky:20260101-000000-status",
         "r1:20261399-999999:onsite.wav",
         "r5:husky:not-a-key:plain",

@@ -37,7 +37,7 @@ import {
   type DobermanGroomReport,
 } from "@/lib/doberman"
 
-/** 規則ごとの（理由, 消すと失うもの）。CLI の `_TEXT` と同じ文で、辞書のキーになる。 */
+/** 規則ごとの（理由, 消すと失うもの）。CLI の `groom_rules.RULES` と同じ文で、辞書のキーになる。 */
 const RULE_TEXT: Record<number, [string, string]> = {
   1: ["合成済みの録音（audio.wav）があります", "なし"],
   2: ["議事録ができています", "文字起こしをやり直すとき、最初からになります"],
