@@ -965,9 +965,8 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
     console.print(NOTICE)
 
 
-def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, confirmed: bool, json_output: bool) -> int:
-    report = apply(project, only, log=log, confirmed=confirmed)
-    logs_listed = report.pop("logs_listed")  # RunLog にだけ残す（標準出力の envelope の形は変えない）
+def log_applied(log: RunLog, report: dict) -> dict[str, int]:
+    """手動・自動ともに同じ指標でローカルの削除結果を残す。"""
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
     log.event_sync(
         "groom_applied",
@@ -976,8 +975,15 @@ def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, confirmed: 
         kept=counts["kept"],
         failed=counts["failed"],
         freed_bytes=report["freed_bytes"],
-        logs_listed=logs_listed,
+        logs_listed=report["logs_listed"],
     )
+    return counts
+
+
+def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, confirmed: bool, json_output: bool) -> int:
+    report = apply(project, only, log=log, confirmed=confirmed)
+    counts = log_applied(log, report)
+    report.pop("logs_listed")  # RunLog にだけ残す
     log.write_summary(check_type="groom", mode="apply", freed_bytes=report["freed_bytes"], **counts)
     # 選んだものが 1 件でも消えなければ、終了コードと summary を失敗にする（#3256）。
     if report["failed"]:

@@ -54,6 +54,7 @@ import { PluginActionsSection } from "@/components/plugin-actions-section"
 const PROJECT_TYPE_KEY = "project.type"
 /** Doberman の自動整備（#3489）。`false` のときだけ止まる（未設定は有効）。 */
 const AUTO_PATROL_KEY = "doberman.auto_patrol"
+const RECORDINGS_KEY = "doberman.auto_delete_recordings"
 
 // 種別が未設定のときに select が表示する既定。form の初期値もこれに倒し、「見えている値が
 // そのまま保存される」に揃える（#1434。以前は表示だけ既定で form は null のままだったため、
@@ -65,6 +66,7 @@ type FormState = {
   type: ProjectType | null
   /** 自動整備を有効にするか。 */
   autoPatrol: boolean
+  deleteRecordings: boolean
   /** 通知先の設定。string は入力値、boolean はチェック。secret の initial は常に ""（＝変更なし）。 */
   notify: Record<string, string | boolean>
 }
@@ -124,8 +126,9 @@ export function ProjectSettingsDialog({
       .catch(() => recordAppDiagnostic({ event: "plugin_action", action: "list_failed" }))
     void Promise.all([
       getProjectSetting(REPO_ROOT, projectDir, PROJECT_TYPE_KEY), notifyLoad, getProjectSetting(REPO_ROOT, projectDir, AUTO_PATROL_KEY),
+      getProjectSetting(REPO_ROOT, projectDir, RECORDINGS_KEY),
     ])
-      .then(([rawType, loaded, rawAutoPatrol]) => {
+      .then(([rawType, loaded, rawAutoPatrol, recordingPermission]) => {
         const type =
           rawType !== null && (PROJECT_TYPES as readonly string[]).includes(rawType)
             ? (rawType as ProjectType)
@@ -133,8 +136,9 @@ export function ProjectSettingsDialog({
         const values = "error" in loaded ? {} : initialConnectorSettings(loaded.connectors, loaded.listing.settings)
         setNotify(loaded)
         const autoPatrol = rawAutoPatrol !== "false"
-        setInitial({ type, autoPatrol, notify: values })
-        setForm({ type: type ?? DEFAULT_PROJECT_TYPE, autoPatrol, notify: values })
+        const settings = { autoPatrol, deleteRecordings: recordingPermission === "true", notify: values }
+        setInitial({ type, ...settings })
+        setForm({ type: type ?? DEFAULT_PROJECT_TYPE, ...settings })
       })
       .catch((e: unknown) => setError(errorUiMessage(e)))
   }, [projectDir])
@@ -167,6 +171,9 @@ export function ProjectSettingsDialog({
         if (form.type !== null && form.type !== initial.type) {
           await setProjectSetting(REPO_ROOT, projectDir, PROJECT_TYPE_KEY, form.type)
         }
+        if (form.deleteRecordings !== initial.deleteRecordings) {
+          await setProjectSetting(REPO_ROOT, projectDir, RECORDINGS_KEY, String(form.deleteRecordings))
+        }
         if (form.autoPatrol !== initial.autoPatrol) await setProjectSetting(REPO_ROOT, projectDir, AUTO_PATROL_KEY, String(form.autoPatrol))
         // 種別のキャッシュを落として取り直させる（#1434）。中央 AI ペインの常駐犬タブは
         // この観測点だけを読むので、これでアプリ再起動なしに新しい種別へ切り替わる。
@@ -196,7 +203,7 @@ export function ProjectSettingsDialog({
           })
         }
         if (failed.length) {
-          setInitial((prev) => (prev ? { ...prev, type: form.type, autoPatrol: form.autoPatrol, notify: { ...prev.notify, ...saved } } : prev))
+          setInitial((prev) => (prev ? { ...form, notify: { ...prev.notify, ...saved } } : prev))
           setForm((prev) => (prev ? { ...prev, notify: { ...prev.notify, ...saved } } : prev))
           setError(
             uiT("通知先の設定の一部を保存できませんでした（保存済み {{value0}} 件）: {{value1}}", {
@@ -247,6 +254,15 @@ export function ProjectSettingsDialog({
                 disabled={saving}
               />
               <Label htmlFor={AUTO_PATROL_KEY}>{uiT("プロジェクトを開いたときに自動で整備する")}</Label>
+            </div>
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id={RECORDINGS_KEY}
+                checked={form.deleteRecordings}
+                onCheckedChange={(checked) => setForm((prev) => prev && { ...prev, deleteRecordings: checked === true })}
+                disabled={saving || (!form.autoPatrol && !form.deleteRecordings)}
+              />
+              <Label className="leading-relaxed" htmlFor={RECORDINGS_KEY}>{uiT("30日以上経った議事録のない録音なども自動削除する（共有先からも原本が消える可能性があります）")}</Label>
             </div>
             <NotifySection
               notify={notify}

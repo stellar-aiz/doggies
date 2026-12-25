@@ -31,11 +31,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from doggies.commands import pinned_files
+from doggies.commands import pinned_files, project_settings
 from doggies.commands.doberman import (
     context_proposals,
     context_reflect,
     event_handlers,
+    groom,
     index_refresh,
     object_catalog,
     patrol,
@@ -84,6 +85,8 @@ CHECK_DIAGNOSTICS = {
     ),
     # 確認の記録 patrol-check.json の読み書き（#223）。
     "patrol_check_unreadable": (("reason",), (), (), False),
+    # patrol の groom_kept.permission_required は規則7の案件許可なし。freed_bytes はローカルの削除量。
+    "patrol_groom_failed": (("reason",), (), (), True),
     "patrol_check_write_failed": (("reason",), (), (), True),
     # 自動整備が受け取った変更ありの確認に片付けを記録したか（#238）。しなかった理由は no_check_id（識別子なし）・
     # not_clean（未了、または対象に left・rejected・失敗・残り、失敗・残りの件数不明〈#246〉）・check_mismatch（最新の
@@ -492,6 +495,35 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
     return "first" if not last else "changed", changed
 
 
+def _groom(project: Path, log: RunLog, *, readable: bool, execute: bool) -> bool:
+    """案件ロック下で毎回選び直す。旧目次の移行確認は手動に限る。"""
+    if not readable:  # 当日停止を確認できない
+        return False
+    try:
+        candidates, _, _ = groom.scan(project, log=log, now=_now().replace(tzinfo=None))
+        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") == "true"
+        selected = []
+        for item in candidates:
+            rule = item["rule"]
+            if rule in (1, 2, 3, 4, 5) or (rule == 7 and allowed):
+                selected.append(item["id"])
+            else:
+                log.event_sync(
+                    "groom_kept",
+                    stage="groom",
+                    id=item["id"],
+                    rule=rule,
+                    reason="permission_required" if rule == 7 else "manual_only",
+                )
+        if execute and selected and _enabled(project):
+            report = groom.apply(project, tuple(selected), log=log, now=_now().replace(tzinfo=None))
+            groom.log_applied(log, report)
+        return bool(selected)
+    except (OSError, ValueError, SessionLockError, groom.GroomError) as exc:
+        log.event_sync("patrol_groom_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        return False
+
+
 def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
     """Check for maintenance, and decide on new key-context proposals when the sources are checked (#249).
 
@@ -507,11 +539,14 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
         now = _now()
         recorded: _Check | None = None
         context: dict | None = None
+        groom_due = False
         try:
             with acquire_patrol_lock(project):
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
+                if reason == "not_yet":
+                    groom_due = _groom(project, log, readable=readable, execute=False)
                 if reason in CHECKED_REASONS:
                     context = _check_context(project, log)
                 if context is None or context["status"] != "failed":
@@ -523,13 +558,16 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
             reason = "running"
         if (
             reason in ("not_yet", RECENTLY_CHECKED)
+            and not groom_due
             and saved
             and readable
             and (not last or _clean(last))
             and (recorded or reason == RECENTLY_CHECKED)
         ):
             index_refresh.automatic(project, backend_name, log)
-        due = reason in DUE_REASONS
+        if groom_due:
+            reason = "groom"
+        due = groom_due or reason in DUE_REASONS
         previous = observation.previous
         current = recorded or previous
         log.event_sync(
@@ -766,6 +804,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, previous, observation)
                 if reason not in DUE_REASONS and reason != "not_yet":
                     return _skip(reason, json_output)
+                _groom(project, log, readable=readable, execute=True)
             if targets:
                 result = _run(
                     project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
