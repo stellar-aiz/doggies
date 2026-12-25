@@ -1,3 +1,4 @@
+import { isListening } from "./meeting-status"
 import { UiError, errorUiMessage, uiMessage } from "@/lib/ui-message"
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { listActiveRecordings, requestRecordingStop, runShepherdListen, type ActiveRecording, type ListenRun } from "@/lib/shepherd"
@@ -435,7 +436,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const liveSession = useMemo(
-    () => Object.values(sessions).find((s) => s.phase === "live" && !s.stopRequested) ?? null,
+    () => Object.values(sessions).find(isListening) ?? null,
     [sessions]
   )
 

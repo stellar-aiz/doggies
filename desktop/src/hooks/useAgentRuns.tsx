@@ -12,7 +12,7 @@ import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 export type AgentRunStatus = "running" | "finished" | "failed"
 
 /** Work facts, independent of UI language. The rail owns their display labels. */
-export type AgentRunActivity = "listening" | "stopping" | "generating-minutes" |
+export type AgentRunActivity =
   "importing-minutes" | "regenerating-minutes" | "maintaining-context" |
   "correcting-minutes" | "preparing-meeting" | "creating-meeting-extras" | "tidying-all"
 
@@ -43,8 +43,7 @@ export type AgentRun = {
   detail?: string
   /** Fallback activity when no external chat title has arrived. */
   activity?: AgentRunActivity
-  transcriptionPercent?: number | null
-  minutesOutcome?: MeetingStatus["outcome"]
+  meeting?: MeetingStatus
   /** 経過表示の基点（Date.now()）。不明な実行は 0。 */
   startedAt: number
   /** The view to open. Omitted for work whose destination is its dog tab. */

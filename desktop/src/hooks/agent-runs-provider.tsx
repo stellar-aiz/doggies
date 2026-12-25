@@ -32,7 +32,7 @@ const MAX_FINISHED = 20
 
 /** 終了台帳に積む run（live から消えた瞬間の最終スナップショット + 終了時刻）。 */
 type FinishedRun = AgentRunInput & { finishedAt: number; status: "finished" | "failed" }
-type Outcome = Pick<FinishedRun, "status" | "target" | "minutesOutcome">
+type Outcome = Pick<FinishedRun, "status" | "target" | "meeting">
 
 type Ledger = {
   /** 直前に観測した live 集合（id → 最終スナップショット）。終了の差分を取るために保持する。 */
@@ -132,24 +132,22 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
     const outcomes = new Map<string, Outcome>()
     for (const s of Object.values(sessions)) {
       const id = `${s.projectDir}::meeting::${s.id}`
-      const { step, outcome, transcriptionPercent } = meetingStatus(s)
-      if (outcome) {
+      const meeting = meetingStatus(s)
+      if (meeting.outcome) {
         const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes?.path)
         outcomes.set(id, {
-          status: outcome === "failed" ? "failed" : "finished",
-          minutesOutcome: outcome,
+          status: meeting.outcome === "failed" ? "failed" : "finished",
+          meeting,
           target: { kind: "meeting", meetingId: s.id, minutesRelPath },
         })
         continue
       }
-      const post = step !== "listening" && step !== "stopping"
       out.push({
         id,
         projectPath: s.projectDir,
         agent: "meeting",
         target: { kind: "meeting", meetingId: s.id },
-        activity: post ? "generating-minutes" : step,
-        transcriptionPercent,
+        meeting,
         startedAt: s.startedAt ?? 0,
       })
     }

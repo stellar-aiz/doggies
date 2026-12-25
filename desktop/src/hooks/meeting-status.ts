@@ -7,6 +7,10 @@ export type MeetingStatus = {
   transcriptionPercent?: number | null
 }
 
+export function isListening(session: Pick<ListenSession, "phase" | "stopRequested">): boolean {
+  return session.phase === "live" && !session.stopRequested
+}
+
 /** 保存を確認した後のエラーは詳細に残し、議事録の保存結果は変えない。 */
 export function meetingStatus(session: Pick<ListenSession,
   "phase" | "stopRequested" | "postStep" | "postProgress" | "minutes" | "errorMsg"
@@ -17,7 +21,7 @@ export function meetingStatus(session: Pick<ListenSession,
   if (phase === "failed" || session.errorMsg != null) {
     return { step: postStep ?? "done", outcome: "failed", failedIntervals }
   }
-  if (phase === "live") return { step: session.stopRequested ? "stopping" : "listening", failedIntervals }
+  if (phase === "live") return { step: isListening(session) ? "listening" : "stopping", failedIntervals }
   if (postStep === "transcription") {
     const percent = postProgress && postProgress.total > 0
       ? Math.floor(100 * postProgress.done / postProgress.total) : null
