@@ -73,6 +73,20 @@ wheels = [
 ]
 
 [[package]]
+name = "cdp-use"
+version = "1.4.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx", marker = "sys_platform == 'win32'" },
+    { name = "typing-extensions", marker = "sys_platform == 'win32'" },
+    { name = "websockets", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f7/7a/c549417e8c5e4dface6d5d828cd7dc72502dcea33a99f5324abf5a853ce9/cdp_use-1.4.5.tar.gz", hash = "sha256:0da3a32df46336a03ff5a22bc6bc442cd7d2f2d50a118fd4856f29d37f6d26a0", size = 193961, upload-time = "2026-02-22T04:32:50.574Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/56/12/386d8c6bf0448c43674e24d6194c3b57d62e5361e90bca3d58108819ad32/cdp_use-1.4.5-py3-none-any.whl", hash = "sha256:8f8e2435e3a20e4009d2974144192cf3c132f6c2971338e156198814d9b91ecb", size = 350504, upload-time = "2026-02-22T04:32:49.22Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.10.23"
 source = { registry = "https://pypi.org/simple" }
@@ -519,7 +533,7 @@ browser = [
     { name = "websockets" },
 ]
 build = [
-    { name = "playwright", marker = "sys_platform == 'win32'" },
+    { name = "cdp-use", marker = "sys_platform == 'win32'" },
     { name = "pyinstaller" },
 ]
 dev = [
@@ -533,11 +547,12 @@ dev = [
     { name = "ruff" },
 ]
 windows-join = [
-    { name = "playwright", marker = "sys_platform == 'win32'" },
+    { name = "cdp-use", marker = "sys_platform == 'win32'" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cdp-use", marker = "sys_platform == 'win32' and extra == 'windows-join'", specifier = "==1.4.5" },
     { name = "certifi", specifier = ">=2024.2.2" },
     { name = "claude-agent-sdk", specifier = ">=0.2.139" },
     { name = "click", specifier = ">=8.1" },
@@ -559,7 +574,6 @@ requires-dist = [
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pillow", specifier = ">=10.0" },
-    { name = "playwright", marker = "sys_platform == 'win32' and extra == 'windows-join'", specifier = ">=1.40" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.40" },
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0" },
     { name = "pylint", marker = "extra == 'dev'", specifier = ">=3.0" },

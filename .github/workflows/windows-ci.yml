@@ -11,7 +11,7 @@ name: windows CI
 # 「ワークフローを変えたら検査する」目的は、このファイル自身を paths に含めることで維持される
 # （windows-test の定義を変えれば従来どおり起動する）。失われるのは「ci.yml の**他の部分**を
 # 変えたときにも windows-test が走る」という副次的な効果だけで、windows-test が回すのは
-# confinement と Husky の実 pipe テストに限られており、ci.yml の lint / typecheck の定義とは無関係。
+# Windows 固有の検証であり、ci.yml の lint / typecheck の定義とは無関係。
 #
 # 同型の前例: desktop-rust-ci.yml（#1491 Phase 2。macOS 係数 10 のジョブを ubuntu 主体の
 # desktop-ci.yml から外した）。
@@ -26,6 +26,13 @@ on:
       # Windows の開発起動の外側の観測と、会議後の文字起こしの観測（Win32 API、#2880 / #2954）
       - "scripts/desktop-dev-observe.py"
       - "tests/scripts/test_desktop_dev_observe_windows.py"
+      # Shepherd の会議参加は Windows 配布版と同じ Edge で検証する。
+      - "src/doggies/commands/shepherd/edge_*.py"
+      - "src/doggies/commands/shepherd/browser.py"
+      - "src/doggies/commands/shepherd/join*.py"
+      - "src/doggies/commands/shepherd/listen.py"
+      - "src/doggies/commands/shepherd/pcm_capture.py"
+      - "tests/commands/test_shepherd_edge_*.py"
       - "src/doggies/services/shepherd_host_metrics.py"
       - "tests/services/test_shepherd_host_metrics.py"
       - "src/doggies/services/desktop_applog.py"
@@ -86,6 +93,13 @@ on:
       # Windows の開発起動の外側の観測と、会議後の文字起こしの観測（Win32 API、#2880 / #2954）
       - "scripts/desktop-dev-observe.py"
       - "tests/scripts/test_desktop_dev_observe_windows.py"
+      # Shepherd の会議参加は Windows 配布版と同じ Edge で検証する。
+      - "src/doggies/commands/shepherd/edge_*.py"
+      - "src/doggies/commands/shepherd/browser.py"
+      - "src/doggies/commands/shepherd/join*.py"
+      - "src/doggies/commands/shepherd/listen.py"
+      - "src/doggies/commands/shepherd/pcm_capture.py"
+      - "tests/commands/test_shepherd_edge_*.py"
       - "src/doggies/services/shepherd_host_metrics.py"
       - "tests/services/test_shepherd_host_metrics.py"
       - "src/doggies/services/desktop_applog.py"
@@ -171,8 +185,19 @@ jobs:
         # test_runlog.py: RunLog の Windows 専用の分岐（CreateFileW(OPEN_REPARSE_POINT) の handle の鎖。#2461）
         run: pytest tests/services/confinement/test_windows_tool_gate.py tests/services/confinement/test_windows_tool_gate_preparation.py tests/services/confinement/test_interpreter_roots_windows.py tests/services/confinement/test_contract.py tests/services/confinement/test_canary.py tests/services/test_runlog.py -q -rs
       # system install と venv では Python の runtime roots が異なるため両方を検証する。
-      - run: uv sync --locked --extra dev
-      - run: uv run --no-sync python scripts/report_python_environment.py --extras dev
+      - run: uv sync --locked --extra dev --extra windows-join
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras dev,windows-join
+      # 既設 Edge の探索と起動を Windows で検査する。未導入や依存の欠落で試験をスキップさせない。
+      - name: Shepherd の会議参加を端末の Edge で検証
+        shell: bash
+        run: |
+          uv run --no-sync python -c 'import cdp_use, importlib.util; assert importlib.util.find_spec("playwright") is None'
+          DOGGIES_TEST_EDGE=$(uv run --no-sync python -c 'from doggies.commands.shepherd.browser import _edge_executable; print(_edge_executable().as_posix(), end="")')
+          export DOGGIES_TEST_EDGE
+          uv run --no-sync pytest -n0 -q -rs \
+            tests/commands/test_shepherd_edge_join.py \
+            tests/commands/test_shepherd_edge_cdp.py \
+            tests/commands/test_shepherd_edge_page.py
       - name: pytest (uv-managed venv, #974)
         run: uv run --no-sync pytest tests/services/confinement/test_windows_tool_gate.py tests/services/confinement/test_windows_tool_gate_preparation.py -q -rs
       # Windows を使う理由: 継承された匿名 pipe の読み取りは macOS/Linux で再現できない（#2805）。

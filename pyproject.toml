@@ -89,7 +89,7 @@ browser = [
 ]
 # Windows の配布版は既存の Edge を使う。ビルド用ツールと区別して SBOM に含める。
 windows-join = [
-    "playwright>=1.40; sys_platform == 'win32'",
+    "cdp-use==1.4.5; sys_platform == 'win32'",
 ]
 build = [
     "pyinstaller>=6.0",

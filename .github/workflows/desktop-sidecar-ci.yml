@@ -87,7 +87,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # Windows だけに Playwright を入れるコア専用 venv でビルドする
+      # Windows だけに cdp-use を入れるコア専用 venv でビルドする
       # （静的解析がこれらの extras を巻き込まないようにするため）。dev extra
       # （pytest/pylint/pyright 等）はビルドに不要なので入れない。
       - run: uv sync --locked --extra build
@@ -180,6 +180,9 @@ jobs:
           "vendor/rhodopsin/rhodopsin$ext" --version
       - run: uv run --no-sync pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec
       - run: uv run --no-sync python scripts/report_python_environment.py --extras build --sbom build/sbom.cdx.json
+      - name: Windows 配布版の会議参加用ライブラリを確認
+        if: matrix.os == 'windows-latest'
+        run: ${{ matrix.bin }} tool exec --python scripts/smoke_windows_join.py
       # #2159: SBOM の Python 出荷集合は uv.lock から**論理的に導いている**（#2158）。実際に
       # PyInstaller が詰めたものと突き合わせられる場所はここしか無い（desktop-release.yml には
       # 足さない —— タグごとに同じ検査を二重払いすることになるため）。macOS / Windows の両レッグで

@@ -178,6 +178,9 @@ jobs:
           cp -R swift/doggies-speech/.build/release/doggies-speech.app vendor/doggies-speech/
       - run: uv run --no-sync pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec
       - run: uv run --no-sync python scripts/report_python_environment.py --extras build --sbom build/sbom.cdx.json
+      - name: Windows 配布版の会議参加用ライブラリを確認
+        if: matrix.os == 'windows-latest'
+        run: ${{ matrix.bin }} tool exec --python scripts/smoke_windows_join.py
       - name: Smoke test (--help)
         shell: bash
         run: ${{ matrix.bin }} --help

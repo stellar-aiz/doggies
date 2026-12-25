@@ -38,7 +38,7 @@ from doggies.commands.shepherd.adapters import (
 from doggies.commands.shepherd.browser import (
     JoinDependencyUnavailable,
     meeting_joiner_class,
-    require_playwright,
+    require_join_browser,
     unsupported_meeting_url_message,
 )
 from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
@@ -165,7 +165,7 @@ def _preflight_join(
         reason, message = "unsupported_meeting_url", unsupported_meeting_url_message()
     else:
         try:
-            require_playwright()
+            require_join_browser()
         except JoinDependencyUnavailable as exc:
             reason, message = exc.reason, exc.message
         else:

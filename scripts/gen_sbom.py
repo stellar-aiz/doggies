@@ -66,15 +66,6 @@ SUPPLIER: dict[str, Any] = {"name": "Stellar AIz", "url": ["https://www.stellar-
 #: ``kind`` は読み取り方（``py-const`` = Python の定数、``regex`` = 任意テキスト）。
 NON_LOCKFILE_PINS: tuple[dict[str, Any], ...] = (
     {
-        "name": "Node.js",
-        "kind": "regex",
-        "file": "scripts/doggies-desktop.spec",
-        "pattern": r'PLAYWRIGHT_NODE = "([0-9.]+)"',
-        "purl": "pkg:generic/nodejs@{version}",
-        "licenses": ["MIT"],
-        "note": "Windows 版 Playwright の第三者許諾文を driver/LICENSE に同梱する。",
-    },
-    {
         "name": "PortableGit",
         "kind": "regex",
         "file": ".github/workflows/desktop-release.yml",

@@ -218,7 +218,7 @@ def test_supported_meeting_urls_pass_the_entry_check(tmp_path, monkeypatch, url)
         reached.append("meeting_session_env")
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(listen, "require_playwright", lambda: object)
+    monkeypatch.setattr(listen, "require_join_browser", lambda: object)
     monkeypatch.setattr(listen, "meeting_session_env", stop_here)
     result, envelopes = _join_json(tmp_path, url)
 
@@ -258,19 +258,15 @@ def test_missing_playwright_refuses_join_before_session(tmp_path, monkeypatch):
     assert "SECRET" not in result.output + json.dumps(envelopes) + json.dumps(events)
 
 
-@pytest.mark.parametrize(("has_driver", "reason"), [(False, "driver_unavailable"), (True, "edge_unavailable")])
-def test_missing_windows_dependency_refuses_join_before_session(tmp_path, monkeypatch, has_driver, reason):
+@pytest.mark.parametrize(("has_cdp", "reason"), [(False, "cdp_unavailable"), (True, "edge_unavailable")])
+def test_missing_windows_dependency_refuses_join_before_session(tmp_path, monkeypatch, has_cdp, reason):
     import sys
     from unittest.mock import MagicMock
     from doggies.commands.shepherd import browser
 
     _forbid_meeting_start(monkeypatch)
-    monkeypatch.setitem(sys.modules, "playwright.async_api", MagicMock())
-    driver = tmp_path / "playwright/driver"
-    (driver / "package").mkdir(parents=True)
-    if has_driver:
-        (driver / "node.exe").touch()
-    (driver / "package/cli.js").touch()
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+    monkeypatch.setitem(sys.modules, "doggies.commands.shepherd.edge_cdp", MagicMock() if has_cdp else None)
     monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True, _MEIPASS=tmp_path))
     for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "HOMEDRIVE"):
         monkeypatch.setenv(key, str(tmp_path))
@@ -278,3 +274,64 @@ def test_missing_windows_dependency_refuses_join_before_session(tmp_path, monkey
     assert result.exit_code == 1
     assert envelopes[-2]["payload"]["reason"] == reason
     assert "この場の会議を聴く" in envelopes[-2]["payload"]["message"]
+
+
+@pytest.mark.parametrize("stage", ["起動", "初期化", "成功"])
+async def test_edge_control_without_playwright(monkeypatch, tmp_path, stage):
+    import sys
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from doggies.commands.shepherd import browser
+    from doggies.domain.shepherd.ports import AudioSourceUnavailable
+
+    executable = tmp_path / "Microsoft/Edge/Application/msedge.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+    monkeypatch.setitem(sys.modules, "cdp_use", MagicMock())
+    phases = []
+    context = AsyncMock()
+
+    @asynccontextmanager
+    async def launch(path, args, state, progress):
+        assert path == executable
+        assert "--mute-audio" in args and "--headless=new" in args
+        assert "--no-sandbox" not in args
+        if stage == "起動":
+            raise PermissionError("private-token")
+        progress("controlled")
+        if stage == "初期化":
+            context.add_init_script.side_effect = RuntimeError("private-token")
+        try:
+            yield context, object()
+        finally:
+            phases.append("closed")
+
+    monkeypatch.setitem(sys.modules, "doggies.commands.shepherd.edge_cdp", SimpleNamespace(edge_context=launch))
+    if stage == "成功":
+        async with browser._browser_context(on_progress=phases.append):
+            context.add_init_script.assert_awaited_once()
+        assert phases == ["controlled", "closed"]
+        return
+    with pytest.raises(AudioSourceUnavailable, match="Edge.*この場の会議を聴く") as caught:
+        async with browser._browser_context(on_progress=phases.append):
+            pytest.fail()
+    assert "private-token" not in str(caught.value)
+    assert phases == (["control_failed"] if stage == "起動" else ["controlled", "control_failed", "closed"])
+
+
+async def test_disconnected_before_audio_flush(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from doggies.commands.shepherd import browser
+
+    record = Mock()
+    monkeypatch.setattr(browser, "_record_listen_event", record)
+    assert not await browser._flush_webrtc_audio(SimpleNamespace(frames=[]))
+    record.assert_called_once_with(
+        "audio_recording_incomplete", level="error", source="webrtc", reason="flush_failed", error="NoFrame"
+    )

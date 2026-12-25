@@ -38,8 +38,15 @@
 画面と同じ順序で `join_progress.phase` を追う。
 
 - `launching` は起動開始。`control_failed` はブラウザの起動・操作に失敗。
-  Windows 配布版では Edge と同梱ドライバーの実行制限を確認する。
-  開始前の欠落は `playwright_unavailable`（ライブラリ）、`driver_unavailable`（同梱ドライバー）、
+  Windows 配布版では既存 Edge の実行と開発者ツールの管理制限を確認する。
+  制限を解除せず、参加できない場合は「この場の会議を聴く」を案内する。
+  `edge_cdp`（stage=listen）の phase は launch（専用起動）、connect（制御接続）、
+  storage（状態復元）、controlled（操作可能）、attach（子接続）、receive / reply
+  （音声受理と応答）、disconnect（接続断）、close / cleanup（終了・一時領域削除）。
+  失敗時は error_type と直前の進捗、録音不完全の記録を照合する。
+  flush_failed の NoFrame は退出前に文書が消失し、末尾の回収を確認できなかったことを示す。
+  開始前の欠落は `cdp_unavailable`（配布版の制御機能）、
+  `playwright_unavailable`（開発版など）、`driver_unavailable`（旧版）、
   `edge_unavailable`（端末の Edge）を区別する。配布物の欠損と端末の導入状況をそれぞれ確認する。Chromium の追加取得は不要。
 - `controlled` は操作可能、`page_ready` は会議ページの表示。
   この間に失敗したら、会議へのアクセス可否と参加前画面の判定を調べる。

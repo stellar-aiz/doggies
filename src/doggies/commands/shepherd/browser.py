@@ -1,5 +1,5 @@
 # pylint: disable=too-many-lines
-"""ブラウザBot: Playwright で会議参加 + 音声キャプチャ。
+"""ブラウザによる会議参加と音声キャプチャ。Windows 配布版は専用 Edge、他は Playwright。
 
 ## 参加処理と収音
 
@@ -636,29 +636,6 @@ def _avatar_i420(image) -> bytes:
     return b"".join(np.clip(np.rint(p), 0, 255).astype(np.uint8).tobytes() for p in (y, half(u), half(v)))
 
 
-def _make_chrome_user_data_dir() -> str:
-    """外部プロトコルダイアログを抑制した Chrome プロファイルを一時ディレクトリに作成する。
-
-    Chrome は Preferences JSON の protocol_handler.excluded_schemes で
-    指定したスキームの「アプリで開く」ダイアログを表示しない。
-    コマンドライン引数では抑制できないため、プロファイルで事前設定する。
-    """
-    tmp = tempfile.mkdtemp(prefix="shepherd-chrome-")
-    default_dir = os.path.join(tmp, "Default")
-    os.makedirs(default_dir)
-    prefs = {
-        "protocol_handler": {
-            "excluded_schemes": {
-                "msteams": True,
-                "ms-teams": True,
-            }
-        }
-    }
-    with open(os.path.join(default_dir, "Preferences"), "w") as f:
-        json.dump(prefs, f)
-    return tmp
-
-
 def uses_system_edge() -> bool:
     """Windows 配布版だけは Chromium を取得せず、端末の Edge を使う。"""
     return sys.platform == "win32" and getattr(sys, "frozen", False)
@@ -739,18 +716,42 @@ class JoinDependencyUnavailable(AudioSourceUnavailable):
         self.reason = reason
 
 
-def _edge_available() -> bool:
-    """Playwright の msedge チャネルが探索するユーザー別・端末共通の配置。"""
+def _edge_executable() -> Path:
+    """ユーザー別・端末共通の配置から Edge の実行ファイルだけを選ぶ。"""
     roots = [
         Path(os.environ[key]) for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)") if os.environ.get(key)
     ]
     if drive := os.environ.get("HOMEDRIVE"):
         roots.extend(Path(drive + "/") / folder for folder in ("Program Files", "Program Files (x86)"))
-    return any((root / "Microsoft/Edge/Application/msedge.exe").is_file() for root in roots)
+    for root in roots:
+        path = root / "Microsoft/Edge/Application/msedge.exe"
+        if path.is_absolute() and path.is_file():
+            return path
+    raise JoinDependencyUnavailable(
+        "edge_unavailable",
+        "Microsoft Edge が見つかりません。管理者に確認するか、「この場の会議を聴く」を選んでください。",
+    )
 
 
-def require_playwright() -> Callable[[], Any]:
-    """会議の準備を始める前とブラウザの起動時に同じ依存を解決する。"""
+def _page_timeout() -> type[Exception]:
+    if uses_system_edge():
+        return TimeoutError
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    return PlaywrightTimeout
+
+
+def require_join_browser() -> Path | Callable[[], Any]:
+    """配布形態で決まるブラウザを解決する。他のブラウザに黙って切り替えない。"""
+    if uses_system_edge():
+        try:
+            from .edge_cdp import edge_context  # noqa: F401
+        except ImportError as exc:
+            raise JoinDependencyUnavailable(
+                "cdp_unavailable",
+                "会議参加用の Edge 制御機能を読み込めません。「この場の会議を聴く」を選んでください。",
+            ) from exc
+        return _edge_executable()
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
@@ -759,17 +760,6 @@ def require_playwright() -> Callable[[], Any]:
             "会議 URL からの参加に必要な Playwright を読み込めません。"
             "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。",
         ) from exc
-    if uses_system_edge():
-        driver = Path(getattr(sys, "_MEIPASS", "")) / "playwright" / "driver"
-        if not all(path.is_file() for path in (driver / "node.exe", driver / "package" / "cli.js")):
-            raise JoinDependencyUnavailable(
-                "driver_unavailable", "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
-            )
-        if not _edge_available():
-            raise JoinDependencyUnavailable(
-                "edge_unavailable",
-                "Microsoft Edge が見つかりません。管理者に確認するか、「この場の会議を聴く」を選んでください。",
-            )
     return async_playwright
 
 
@@ -780,69 +770,53 @@ async def _browser_context(
     headless: bool = True,
     avatar_png: Path | None = None,
     storage_state: Path | None = None,
-):
-    async_playwright = require_playwright()
-
-    # ブラウザクローズ後に取り残される Playwright タスクの TargetClosedError 系
-    # traceback を抑制する。全 capture 経路がこの context manager を通る (#807)。
-    _silence_playwright_teardown_noise(asyncio.get_running_loop())
-
-    # launch は専用一時プロファイルを所有する。利用者の Edge には接続しない。
-    edge = uses_system_edge()
-    async with (
-        _avatar_video(avatar_png) as avatar_video,
-        contextlib.AsyncExitStack() as opened,
-    ):
+) -> AsyncIterator[tuple[Any, Any]]:
+    """実行環境で選んだコンテキストとページを返す。各実装固有の操作は共通の参加処理に持ち込まない。"""
+    backend = require_join_browser()
+    async with _avatar_video(avatar_png) as avatar_video, contextlib.AsyncExitStack() as opened:
+        args = _chromium_args(avatar_video)
         try:
-            pw = await opened.enter_async_context(async_playwright())
-            browser = await pw.chromium.launch(
-                channel="msedge" if edge else None,
-                chromium_sandbox=edge,
-                headless=headless,
-                # Ctrl+Cはhostが停止要求へ変換する。Playwrightが先に閉じるとPCM末尾を失う。
-                handle_sigint=False,
-                args=_chromium_args(avatar_video),
-                # host モード: --mute-audio はデフォルトで有効（Playwright のデフォルト引数）。
-                # WebRTC の音声受信・処理は --mute-audio があっても動作する。
-                # ignore_default_args に含めないことでホストのスピーカーに音が出ない。
-            )
-            opened.push_async_callback(browser.close)
-            if on_progress:
-                on_progress("controlled")
-            # storage_state（Playwright 標準の cookie + origin storage の JSON）を渡すと
-            # signed-in セッションを注入できる。Google Meet の signed-in join で使う (#1066)。
-            # None（既定）なら従来どおりまっさらな context（Teams は無変更）。
-            context = await browser.new_context(
-                user_agent=None
-                if edge
-                else (
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 1280, "height": 800},
-                permissions=["microphone", "camera"],
-                locale="ja-JP",
-                timezone_id="Asia/Tokyo",
-                storage_state=str(storage_state) if storage_state else None,
-            )
-            opened.push_async_callback(context.close)
+            if isinstance(backend, Path):
+                from .edge_cdp import edge_context
+
+                args.extend(["--mute-audio", "--lang=ja-JP", "--window-size=1280,800"])
+                if headless:
+                    args.append("--headless=new")
+                context, page = await opened.enter_async_context(
+                    edge_context(backend, args, storage_state, on_progress)
+                )
+            else:
+                _silence_playwright_teardown_noise(asyncio.get_running_loop())
+                pw = await opened.enter_async_context(backend())
+                browser = await pw.chromium.launch(headless=headless, handle_sigint=False, args=args)
+                opened.push_async_callback(browser.close)
+                if on_progress:
+                    on_progress("controlled")
+                context = await browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                    viewport={"width": 1280, "height": 800},
+                    permissions=["microphone", "camera"],
+                    locale="ja-JP",
+                    timezone_id="Asia/Tokyo",
+                    storage_state=str(storage_state) if storage_state else None,
+                )
+                opened.push_async_callback(context.close)
+                page = await context.new_page()
             await context.add_init_script(_STEALTH_SCRIPT)
-            for origin in (
-                "https://teams.microsoft.com",
-                "https://teams.live.com",
-                "https://meet.google.com",
-            ):
+            for origin in ("https://teams.microsoft.com", "https://teams.live.com", "https://meet.google.com"):
                 with contextlib.suppress(Exception):
                     await context.grant_permissions(["microphone", "camera"], origin=origin)
-            page = await context.new_page()
         except Exception as e:
             if on_progress:
                 on_progress("control_failed")
-            if edge:
+            if isinstance(backend, Path):
                 raise AudioSourceUnavailable(
                     "Microsoft Edge を起動・制御できません。Edge の利用可否を管理者に確認するか、"
                     "「この場の会議を聴く」を選んでください。"
-                ) from e
+                ) from None
             # ブラウザ本体（Playwright chromium）未インストール。Playwright 更新で browser revision が変わると
             # 以前入れたブラウザが orphan 化し、ここが "Executable doesn't exist ... playwright install" で落ちる。
             # 決定論的な依存欠落で retry 不能なので、STT の未DLモデル(#799/#898)と同様に取得導線付きの
@@ -1040,8 +1014,6 @@ class TeamsSession:
         ``goto`` 自体の失敗（ネットワーク断等）は fallback せずそのまま送出する。launcher URL
         でも同じく失敗するはずで、隠すと原因が 1 段遠くなるため。
         """
-        from playwright.async_api import TimeoutError as PWTimeout
-
         direct = self._to_light_meetings_url(self._url)
         if direct is None:
             emit_direct_url_outcome("teams", reason="fallback_unsupported_url", url=None, elapsed_ms=0)
@@ -1054,7 +1026,7 @@ class TeamsSession:
         try:
             await name_input.wait_for(state="visible", timeout=_TEAMS_DIRECT_PREJOIN_TIMEOUT_MS)
             reason = "prejoin_visible"
-        except PWTimeout:
+        except _page_timeout():
             log.warning("Teams: direct light-meetings URL did not render prejoin; falling back to launcher")
             reason = "fallback_prejoin_absent"
         emit_direct_url_outcome(
@@ -1099,8 +1071,6 @@ class TeamsSession:
         この区間の失敗はすべて冪等（``_join_page`` の再実行が幽霊 Bot を生まない）。呼び元が
         例外を ``JoinFailed(phase="pre_click")`` へ正規化する。
         """
-        from playwright.async_api import TimeoutError as PWTimeout
-
         # prejoin の壁時計は「最初の goto から名前欄が埋まるまで」を測る。#2230 以前は最初の
         # goto を含めていなかったが、直行 / launcher のどちらで着いたかを跨いで比べられる方を採る。
         prejoin_started = time.monotonic()
@@ -1150,7 +1120,7 @@ class TeamsSession:
         # ときは、bare な click timeout に飲ませず画面上の理由を読んで分類する (#1965)。
         try:
             await join_btn.click(timeout=_TEAMS_JOIN_BUTTON_ENABLED_TIMEOUT_MS)
-        except PWTimeout as e:
+        except _page_timeout() as e:
             if await join_btn.evaluate("b => b.disabled") is not True:
                 raise  # disabled 以外の理由（detach 等）は従来どおり伝播
             detail: dict = {}
@@ -1176,16 +1146,14 @@ class TeamsSession:
         メソッドとして切り出して try の外に置いている。この区間の bare 例外を
         ``JoinFailed(post_click)`` へ正規化するのは #894 の担当。
         """
-        from playwright.async_api import TimeoutError as PWTimeout
-
         # audio dialog（best-effort）。出なくても join は進行する。
-        with contextlib.suppress(PWTimeout):
+        with contextlib.suppress(_page_timeout()):
             radio = page.locator(
                 'input[type="radio"][aria-label="コンピューターの音声"], '
                 'input[type="radio"][aria-label*="Computer audio" i]'
             ).first
             await radio.wait_for(state="attached", timeout=5_000)
-            await page.evaluate("el => el.click()", await radio.element_handle())
+            await radio.evaluate("el => el.click()")
             join_btn2 = page.locator('button:has-text("今すぐ参加"), button:has-text("Join now")').first
             await join_btn2.wait_for(state="visible", timeout=5_000)
             await join_btn2.click()
@@ -1237,8 +1205,6 @@ class TeamsSession:
         なら 1 回リトライする。2 回試みても送れなければ例外を送出する（呼び出し側が
         soft-fail 処理する）。
         """
-        from playwright.async_api import TimeoutError as PWTimeout
-
         last_error: Exception = RuntimeError("Teams: could not send chat message")
         for attempt in range(2):
             try:
@@ -1261,14 +1227,14 @@ class TeamsSession:
                     return
                 last_error = RuntimeError("composer not cleared after Enter")
                 log.warning("Teams: send not confirmed (attempt %d/2)", attempt + 1)
-            except PWTimeout as e:
+            except _page_timeout() as e:
                 last_error = e
                 log.warning("Teams: send attempt %d/2 failed: %s", attempt + 1, e)
         # 2 回試みても送れなかった。次の再発時に live 実機調査なしで selector を確定できるよう、
         # 現行 DOM の composer / 送信ボタン候補を RunLog に残す（#772）。診断は best-effort で、
         # 元エラーは必ず伝播させる。
         await dump_teams_send_diagnostics(
-            page, "composer_timeout" if isinstance(last_error, PWTimeout) else "not_cleared"
+            page, "composer_timeout" if isinstance(last_error, _page_timeout()) else "not_cleared"
         )
         raise last_error
 
@@ -1299,8 +1265,6 @@ class TeamsSession:
         押すとパネルを閉じて以降の送信が落ちるため #597）。可視にならないときだけ
         chat-button を押して開く。
         """
-        from playwright.async_api import TimeoutError as PWTimeout
-
         # 2026-06 時点の Teams Web は CKEditor 5 の contenteditable div（`data-tid="ckeditor"`、
         # placeholder="メッセージを入力"、role="textbox"）。旧 `chat-input` / aria-label 依存は
         # 現行 DOM に無く（#713 のライブ実機調査で確認）、ckeditor / placeholder / role へ更新。
@@ -1311,7 +1275,7 @@ class TeamsSession:
         try:
             await chat_input.wait_for(state="visible", timeout=2_000)
             return chat_input
-        except PWTimeout:
+        except _page_timeout():
             pass
         chat_btn = page.locator(
             '[data-tid="chat-button"], button[aria-label*="チャット"], button[aria-label*="Chat"]'
@@ -1551,8 +1515,6 @@ class GoogleMeetSession:
     @staticmethod
     async def _ensure_chat_panel_open(page):
         """チャット入力欄を可視にして Locator を返す（冪等）。"""
-        from playwright.async_api import TimeoutError as PWTimeout
-
         chat_input = page.locator(
             'textarea[aria-label="メッセージを送信"], textarea[aria-label*="Send a message"], '
             'textarea[placeholder*="メッセージ"]'
@@ -1560,7 +1522,7 @@ class GoogleMeetSession:
         try:
             await chat_input.wait_for(state="visible", timeout=2_000)
             return chat_input
-        except PWTimeout:
+        except _page_timeout():
             pass
         chat_btn = page.locator('button[aria-label*="チャット"], button[aria-label*="Chat with everyone"]').first
         await chat_btn.wait_for(state="visible", timeout=5_000)
@@ -1909,8 +1871,15 @@ async def _flush_webrtc_audio(page) -> bool:
     理由の文面と秒数を残す。flush 自体が返らない（送信が未解決のまま）ときは、送信口に依存しない
     同期の ``__shepherdAudioStatus`` で同じ形の状態を回収して載せる。
     """
+    frames = page.frames
+    if not frames:
+        # 切断で文書が先に消えた場合、末尾が届いたことを確認できない。
+        _record_listen_event(
+            "audio_recording_incomplete", level="error", source="webrtc", reason="flush_failed", error="NoFrame"
+        )
+        return False
     complete = True
-    for frame in page.frames:
+    for frame in frames:
         exc: BaseException | None = None
         try:
             status = await asyncio.wait_for(

@@ -1,7 +1,7 @@
 # PyInstaller spec — doggies core（browser extra 抜き）の
 # **onedir** ビルド（epic #937 S3, #947 → #1657）。
 #
-# build extra が Windows だけに会議参加用の Playwright を含める。
+# build extra が Windows だけに会議参加用の cdp-use を含める。
 # Chromium は取得せず、端末の Edge を利用する（#438）。
 #
 # 使い方: repo root から
@@ -250,6 +250,8 @@ a = Analysis(
     ],
     hiddenimports=[
         *analysis_runtime_hiddenimports,
+        # Edge の操作と websockets.connect は遅延ロードされる。
+        *(["cdp_use", "websockets.asyncio.client"] if platform.system() == "Windows" else []),
         *CONNECTOR_RUNTIME_MODULES,
         "onnxruntime",
     ],
@@ -265,6 +267,8 @@ a = Analysis(
     # "imported by" で特定した。実行時必要性の担保は既存の smoke（--help / systap /
     # tool exec --python の analysis runtime）。
     excludes=[
+        # browser extra で開発する環境からもドライバーを取り込まない。
+        *(["playwright"] if platform.system() == "Windows" else []),
         # numpy 同梱の PyInstaller hook（numpy._pyinstaller.hook-numpy）が PyInstaller.compat を
         # import し、そこから PyInstaller 本体が graph に載る。ビルド時の機構で実行時には要らない。
         "PyInstaller",
@@ -316,23 +320,3 @@ coll = COLLECT(
     upx_exclude=[],
     name="doggies",
 )
-
-# Playwright 同梱の公式 PyInstaller フックが収集するドライバーを検証する。
-# 初回ダウンロードや .local-browsers の巻き込みは許さない。
-if platform.system() == "Windows":
-    import subprocess
-
-    PLAYWRIGHT_NODE = "24.15.0"
-    driver = Path(DISTPATH) / "doggies" / "_internal" / "playwright" / "driver"
-    if (driver / "package" / ".local-browsers").exists():
-        raise SystemExit("Windows 配布物にブラウザ本体が含まれています")
-    node_version = subprocess.check_output([driver / "node.exe", "--version"], text=True, timeout=30).strip()
-    if node_version != "v" + PLAYWRIGHT_NODE or not (driver / "LICENSE").is_file():
-        raise SystemExit(f"会議参加用 Node.js の版またはライセンスを確認してください: {node_version}")
-    subprocess.run([driver / "node.exe", driver / "package" / "cli.js", "--version"], check=True, timeout=30)
-    size = sum(
-        f.stat().st_size for root in driver.parent.parent.iterdir()
-        if root.name.split("-")[0] in {"playwright", "pyee", "greenlet"}
-        for f in root.rglob("*") if f.is_file()
-    )
-    print(f"windows_join_files_bytes={size}")
