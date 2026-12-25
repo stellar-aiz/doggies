@@ -74,12 +74,8 @@ async def _shutdown(client: CDPClient | None, process: asyncio.subprocess.Proces
 async def _profile():
     profile = Path(tempfile.mkdtemp(prefix="shepherd-edge-")).resolve()
     try:
-        default = profile / "Default"
-        default.mkdir()
-        (default / "Preferences").write_text(
-            json.dumps({"protocol_handler": {"excluded_schemes": {"msteams": True, "ms-teams": True}}}),
-            encoding="utf-8",
-        )
+        # 未初期化の Default に Preferences だけを書くと Windows の Edge が起動後に
+        # 異常終了するため、空のディレクトリを渡して初期化を Edge に任せる。
         yield profile
     finally:
         # Windows では親プロセスの終了後もしばらく子がファイルを開いていることがある。

@@ -185,46 +185,8 @@ async def test_disconnect_during_evaluate(executable):
                     await asyncio.gather(pending, return_exceptions=True)
 
 
-@pytest.mark.parametrize("mode", ["ポート", "設定", "出力", "グループ", "設定なし", "グループなし", "接続", "自動"])
-async def test_edge_idle(executable, mode, tmp_path, monkeypatch):
-    original = asyncio.create_subprocess_exec
-
-    async def observe(*args, **kwargs):
-        if mode == "設定なし":
-            profile = next(Path(a.split("=", 1)[1]) for a in args if a.startswith("--user-data-dir="))
-            (profile / "Default" / "Preferences").unlink()
-            (profile / "Default").rmdir()
-        if mode == "グループなし":
-            kwargs["creationflags"] = 0
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
-    if mode in {"設定なし", "グループなし", "自動"}:
-        args = ["--headless=new"]
-        if mode == "自動":
-            args.append("--enable-automation")
-        async with edge._launch(executable, args) as client:
-            await asyncio.sleep(9)
-            await client.send.Browser.getVersion()
-        return
-    async with edge._profile() as profile:
-        if mode != "設定":
-            profile = tmp_path / "profile"
-        args = [str(executable), "--headless=new", f"--user-data-dir={profile}", "--no-first-run", "about:blank"]
-        if mode in {"ポート", "接続"}:
-            args.append("--remote-debugging-port=0")
-        proc = await original(
-            *args,
-            creationflags=512 if mode == "グループ" else 0,
-            stderr=asyncio.subprocess.DEVNULL if mode == "出力" else None,
-        )
-        try:
-            if mode == "接続":
-                client = edge.CDPClient(await edge._endpoint(profile, proc))
-                await client.start()
-            await asyncio.sleep(9)
-            assert proc.returncode is None
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+async def test_edge_stays_connected_after_startup(executable):
+    # 起動直後は正常に操作できても、プロファイルの初期化中に落ちる回帰を検出する。
+    async with edge.edge_context(executable, _ARGS, None, None) as (_, page):
+        await asyncio.sleep(30)
+        assert await page.evaluate("() => document.readyState") == "complete"
