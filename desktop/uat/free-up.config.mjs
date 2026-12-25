@@ -24,14 +24,21 @@ import tailwindcss from '@tailwindcss/vite'
 const fixtureHome = process.env.VITE_DOGGIES_FIXTURE_HOME
 if (!fixtureHome) throw new Error('VITE_DOGGIES_FIXTURE_HOME が必要です（利用者の HOME で CLI を起動しないため）')
 const home = fs.realpathSync(fixtureHome)
-const doggies = path.resolve('..', '.venv', 'bin', 'doggies')
-const doggiesModule = path.resolve('src/lib/doggies.ts')
+const windows = process.platform === 'win32'
+const doggies = path.resolve('..', '.venv', ...(windows ? ['Scripts', 'doggies.exe'] : ['bin', 'doggies']))
+// vite の module id は Windows でも `/` 区切り
+const doggiesModule = path.resolve('src/lib/doggies.ts').replaceAll('\\', '/')
 // 別のページから dev server へ POST されても doggies を起動させない（CSRF）。起動ごとの乱数を shim に埋め、
 // ヘッダーで照合する。Origin はこの dev server 自身だけ、起動できるのはダイアログが実際に呼ぶ verb だけ。
 const token = randomBytes(32).toString('hex')
 const ALLOWED_VERBS = new Set(['doberman groom'])
 // 子に渡す env は doggies（uv の venv）の起動に要るものだけ。HOME は fixture に差し替える。
-const CHILD_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ']
+const CHILD_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ', 'SYSTEMROOT', 'PATHEXT', 'COMSPEC']
+// Windows の一時領域と端末内の領域（会議のロックの置き場）も fixture HOME の中へ向ける（TEMP は free-up.json の conversation_temp）。
+const localEnv = windows
+  ? { TEMP: path.join(home, 'free-up-temp'), TMP: path.join(home, 'free-up-temp'),
+      LOCALAPPDATA: path.join(home, 'AppData', 'Local'), APPDATA: path.join(home, 'AppData', 'Roaming') }
+  : {}
 
 // spawnDoggies を、dev server の /__uat/doggies へ argv と stdin を渡す実装に置き換える。調査の応答は ?scan= で組み替える。
 const shim = `
@@ -123,7 +130,7 @@ export default defineConfig({
               return reject(res, 403)
             }
             const env = Object.fromEntries(CHILD_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]))
-            const child = spawn(doggies, args, { env: { ...env, HOME: home, USERPROFILE: home } })
+            const child = spawn(doggies, args, { env: { ...env, ...localEnv, HOME: home, USERPROFILE: home } })
             let stdout = ''
             child.stdout.on('data', (chunk) => (stdout += chunk))
             child.stderr.on('data', (chunk) => process.stderr.write(`[doggies ${args.slice(0, 3).join(' ')}] ${chunk}`))
