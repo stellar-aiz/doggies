@@ -770,7 +770,8 @@ async def _browser_context(
     headless: bool = True,
     avatar_png: Path | None = None,
     storage_state: Path | None = None,
-):
+) -> AsyncIterator[tuple[Any, Any]]:
+    """実行環境で選んだコンテキストとページを返す。各実装固有の操作は共通の参加処理に持ち込まない。"""
     backend = require_join_browser()
     async with _avatar_video(avatar_png) as avatar_video, contextlib.AsyncExitStack() as opened:
         args = _chromium_args(avatar_video)
