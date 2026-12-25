@@ -12,7 +12,7 @@ import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 export type AgentRunStatus = "running" | "finished" | "failed"
 
 /** Work facts, independent of UI language. The rail owns their display labels. */
-export type AgentRunActivity = "listening" | "stopping" | "generating-minutes" |
+export type AgentRunActivity = "listening" | "stopping" | "recording" | "generating-minutes" |
   "importing-minutes" | "regenerating-minutes" | "maintaining-context" |
   "correcting-minutes" | "preparing-meeting" | "creating-meeting-extras" | "tidying-all"
 

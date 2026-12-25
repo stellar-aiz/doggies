@@ -69,7 +69,7 @@ import { isSupportedMeetingUrl } from "@/lib/meeting-url"
 import { MINUTES_ROOT } from "@/lib/project-paths"
 import { useMinutesTree, type MinutesDirState } from "@/hooks/use-minutes-tree"
 import { recordingHasMinutes } from "@/lib/recording-result"
-import { meetingStatus } from "@/hooks/meeting-status"
+import { meetingStatus, meetingOutcomeLabels, meetingStepLabels } from "@/hooks/meeting-status"
 import { useListenSession, type ListenSession, type StartListenOptions, type PostMeetingStepWarning } from "@/hooks/useListenSession"
 import { recordAppDiagnostic } from "@/lib/app-log"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
@@ -499,23 +499,20 @@ function RailDivider({ label }: { label: string }) {
   )
 }
 
-// 会議の開始から録音が始まるまで（#3442）と、「終了」から会議後の処理が畳み終わるまで
-// （#3361）は、ステータス欄の小さい文言では待つべきか判断できない。見えている画面の
-// 上下左右の中央に見出しで状態を示す。スクロールの外に重ねるのでスクロールしても中央に
-// 留まり、pointer-events-none で下の進捗・終了・強制終了・チャットの操作は奪わない。
-// 見出しは不透明に近い札に載せて、下の文字と重なっても読めるようにする。親は relative であること。
-function MeetingProgressOverlay({ label, progress }: { label: "会議の開始処理中です" | "会議の終了処理中です"; progress?: string }) {
+// 開始時だけ中央に重ねる。終了ボタンなどの操作は妨げない（#3442）。
+function MeetingStartOverlay({ progress }: { progress?: string }) {
   return (
     <div data-meeting-progress-overlay className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
       <div role="status" className="flex max-w-full flex-col items-center gap-3 rounded-lg border border-border bg-background/95 px-8 py-6 text-center shadow-lg backdrop-blur-sm">
         <Loader2 className="size-8 animate-spin text-muted-foreground" />
-        <h2 className="text-sm font-semibold">{progress ?? uiT(label)}</h2>
+        <h2 className="text-sm font-semibold">{progress ?? uiT("会議の開始処理中です")}</h2>
       </div>
     </div>
   )
 }
 
-const POST_STEP_LABELS = { recording: '録音を確定', transcription: '録音全体を文字起こし', minutes: '議事録を生成' } as const
+const POST_STEPS = ["stopping", "recording", "transcription", "minutes"] as const
+const POST_STEP_LABELS = { stopping: '会議の終了', recording: '録音を確定', transcription: '録音全体を文字起こし', minutes: '議事録を生成' } as const
 
 // 議事録一覧の進捗行（#481）。中央のスタンバイ画面や聞き取り中の画面には重ねない。
 function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; onOpen: (id: string) => void }) {
@@ -530,11 +527,8 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
         const time = m.sessionTs
           ? formatSessionTs(m.sessionTs)
           : m.startedAt != null ? new Date(m.startedAt).toTimeString().slice(0, 5) : ""
-        let status = uiT("会議の終了処理中です")
-        if (failed) status = uiT("失敗しました")
-        else if (done) status = outcome === "partial" ? uiT("議事録を保存しました（一部未認識）") : uiT("議事録ができました")
-        else if (step === "transcription") status = uiT("文字起こし中")
-        else if (step === "minutes") status = uiT("議事録を生成中")
+        const status = outcome ? uiT(meetingOutcomeLabels[outcome])
+          : step === "listening" || step === "done" ? null : uiT(meetingStepLabels[step])
         return (
           <li key={m.id}>
             <button
@@ -803,7 +797,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
   const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
   const railMeetings = projectSessions.filter((s) => {
-    if (s === session || s.phase === "live") return false
+    if (s === session || (s.phase === "live" && !s.stopRequested)) return false
     if (!s.minutes || meetingStatus(s).outcome !== "saved" || s.errorMsg || s.warnings.length || rootListing?.status !== "ready") return true
     const path = minutesRelPathIn(s.projectDir, s.minutes.path)
     return !rootListing.minutes.some((entry) => entry.relPath === path)
@@ -1376,7 +1370,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // --- failed ---------------------------------------------------------------
   const { step: currentStep, outcome, failedIntervals } = meetingStatus(session)
   const activeStep = outcome ? null : currentStep
-  if (session.phase === "failed" && outcome === "failed") {
+  if (session.phase === "failed" && outcome === "failed" && !session.stopRequested) {
     return (
       <ScrollViewport className="flex h-full min-h-0 w-full flex-col items-center px-6 py-6">
         <div className="flex w-full max-w-2xl flex-col gap-4">
@@ -1393,26 +1387,25 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }
 
   // --- post-meeting ----------------------------------------------------------
-  if (session.phase === "post" || session.minutes) {
+  if (session.phase === "post" || session.minutes || session.stopRequested) {
+    const currentIndex = POST_STEPS.findIndex(step => step === currentStep)
     return (
-      <div className="relative h-full min-h-0 w-full">
       <ScrollViewport className="flex h-full min-h-0 w-full flex-col items-center px-6 py-6">
         <div className="flex w-full max-w-2xl flex-col gap-4">
           <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-sm">
             <p className="font-medium">{uiT('会議後の処理')}</p>
             {session.sessionTs && <p className="text-xs text-muted-foreground">{formatSessionTs(session.sessionTs)}</p>}
-            {outcome === "saved" && <p role="status">{uiT("議事録ができました")}</p>}
-            {outcome === "partial" && <p role="status">{uiT("議事録を保存しました（一部未認識）")}</p>}
+            {outcome && <p role="status">{uiT(meetingOutcomeLabels[outcome])}</p>}
             {failedIntervals > 0 && (
               <Notice>{uiT("文字起こしで {{count}} 区間を完全に認識できませんでした。", { count: failedIntervals })}</Notice>
             )}
             <ol className="mt-2 space-y-1 text-xs text-muted-foreground">
-              {(['recording', 'transcription', 'minutes'] as const).map((step, index) => (
+              {POST_STEPS.map((step, index) => (
                 <li key={step} className={cn(activeStep === step && 'font-medium text-foreground')}>
-                  {session.minutes || (currentStep === "minutes" && step !== "minutes") || (currentStep === "transcription" && step === "recording")
+                  {session.minutes || index < currentIndex
                     ? <CheckCircle2 className="mr-1 inline size-3 text-emerald-600" />
                     : (index + 1) + ". "}
-                  {uiT(POST_STEP_LABELS[step])}
+                  <span>{uiT(activeStep === step ? meetingStepLabels[step] : POST_STEP_LABELS[step])}</span>
                   {activeStep === step && <Loader2 className="ml-2 inline size-3 animate-spin" />}
                   {step === 'transcription' && activeStep === step && session.postProgress && (
                     <TranscriptionProgress progress={session.postProgress} />
@@ -1463,7 +1456,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             {/* 議事録生成が畳めないまま止まったときの唯一の出口（#1728）。停止は時間ベースの
                 自動 kill を持たないので、押せる場所を必ず出す。 */}
             {!session.processExited && !session.rediscovered && (
-              <Button variant="destructive" size="sm" onClick={() => setConfirmKillPost(true)} className="text-xs">
+              <Button variant="destructive" size="sm" onClick={() => session.phase === "live" ? killListen(session.id, "force_button") : setConfirmKillPost(true)} className="text-xs">
                 {uiT("強制終了")}</Button>
             )}
           </div>
@@ -1489,9 +1482,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           </AlertDialogContent>
         </AlertDialog>
       </ScrollViewport>
-      {/* 議事録が書けた後もプロセスが畳み終わるまでは終了処理中（#3361）。 */}
-      {!session.processExited && !outcome && !session.postProgress && currentStep !== "minutes" && <MeetingProgressOverlay label="会議の終了処理中です" />}
-      </div>
     )
   }
 
@@ -1530,32 +1520,18 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         <Button variant="outline" size="sm" onClick={() => setMinutesOpen(true)} className="h-7 gap-1 text-xs">
           <BookOpen className="size-3.5" />
           {uiT("議事録")}</Button>
-        {session.stopRequested ? (
-          <>
-            {/* 「終了」直後から戻れる（#3474）。録音の確定と後処理は止めずに背景に移す。 */}
-            <Button variant="outline" size="sm" onClick={() => backFromMeeting(session)} className="h-7 gap-1 text-xs">
-              <ArrowLeft className="size-3.5" />
-              {uiT("戻る")}</Button>
-            {/* 見つけ直した録音は子のハンドルを持たないので強制終了できない（Issue #306）。 */}
-            {!session.rediscovered && (
-              <Button variant="destructive" size="sm" onClick={() => killListen(session.id, "force_button")} className="h-7 gap-1 text-xs">
-                {uiT("強制終了")}</Button>
-            )}
-          </>
-        ) : (
-          <Button variant="destructive" size="sm" onClick={() => {
-            stopListen(session.id, "end_button")
-            setOpenedMeeting(null)
-          }} className="h-7 gap-1 text-xs">
-            <Square className="size-3 fill-current" />
-            {uiT("終了")}</Button>
-        )}
+        <Button variant="destructive" size="sm" onClick={() => {
+          stopListen(session.id, "end_button")
+          setOpenedMeeting(null)
+        }} className="h-7 gap-1 text-xs">
+          <Square className="size-3 fill-current" />
+          {uiT("終了")}</Button>
       </div>
 
       <ScrollViewport className="max-h-[50%] shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
         <p className="font-medium">{uiT('録音')} <span className="font-normal text-muted-foreground">{uiT('音声入力の状態です。発話内容の正確さは終了後の文字起こしで確認してください。')}</span></p>
         <div className="mt-1.5 flex flex-wrap gap-2">
-          {session.audioSelection && !session.joinUrl && !session.rediscovered && !session.stopRequested &&
+          {session.audioSelection && !session.joinUrl && !session.rediscovered &&
             session.sessionTs && checkAudio && selectAudio ? (
               <AudioCheckPanel key={session.id} check={checkAudio} busy={checkingAudio} selection={session.audioSelection}
                 select={(source, id) => selectAudio(session.id, source, id)} live={audioIndicators} />
@@ -1584,13 +1560,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       {!session.rediscovered && <ShepherdLiveChat key={session.id} session={session} />}
 
       <MinutesDialog open={minutesOpen} onOpenChange={setMinutesOpen} projectDir={activeProject?.path} />
-      {/* ヘッダの終了・強制終了・議事録・チャットは重ねた見出しの下でも押せる（#3361）。
-          開始処理中は最初の音声が届くまで（#3442）。取得失敗は liveStatus を動かさないので、
-          失敗の欄を隠して出しっぱなしにしないよう、失敗があれば出さない。 */}
-      {!session.errorMsg && (session.stopRequested
-        ? <MeetingProgressOverlay label="会議の終了処理中です" />
-        : (session.joinProgress || session.liveStatus === "starting") && Object.keys(session.audioFailures ?? {}).length === 0 &&
-          <MeetingProgressOverlay label="会議の開始処理中です" progress={session.joinProgress} />)}
+      {/* 音声取得失敗時は開始の見出しでエラーを隠さない。 */}
+      {!session.errorMsg && (session.joinProgress || session.liveStatus === "starting") &&
+        Object.keys(session.audioFailures ?? {}).length === 0 && <MeetingStartOverlay progress={session.joinProgress} />}
     </div>
   )
   })()

@@ -142,13 +142,12 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         })
         continue
       }
-      const post = step !== "listening" && step !== "stopping"
       out.push({
         id,
         projectPath: s.projectDir,
         agent: "meeting",
         target: { kind: "meeting", meetingId: s.id },
-        activity: post ? "generating-minutes" : step,
+        activity: step === "listening" || step === "stopping" || step === "recording" ? step : "generating-minutes",
         transcriptionPercent,
         startedAt: s.startedAt ?? 0,
       })

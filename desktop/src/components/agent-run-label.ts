@@ -1,3 +1,4 @@
+import { meetingOutcomeLabels, meetingStepLabels } from "@/hooks/meeting-status"
 import { translate as uiT } from "@/lib/i18n"
 import { AGENT_DOG } from "@/components/ai-agent/agents"
 import type { AgentRun, AgentRunActivity } from "@/hooks/useAgentRuns"
@@ -9,8 +10,9 @@ import type { AgentRun, AgentRunActivity } from "@/hooks/useAgentRuns"
 /** Adding an activity requires its UI label here, never in providers. */
 const ACTIVITY_LABELS = {
   listening: "聞き取り中",
-  stopping: "停止中",
-  "generating-minutes": "議事録を生成中",
+  stopping: meetingStepLabels.stopping,
+  recording: meetingStepLabels.recording,
+  "generating-minutes": meetingStepLabels.minutes,
   "importing-minutes": "外部の記録を議事録化中",
   "regenerating-minutes": "議事録を再生成中",
   "creating-meeting-extras": "会議後の成果物を作成中",
@@ -21,11 +23,9 @@ const ACTIVITY_LABELS = {
 } satisfies Record<AgentRunActivity, import("@/lib/ui-message").UiMessageKey>
 
 export const detailLabel = (run: AgentRun) => {
-  if (run.minutesOutcome === "partial") return uiT("議事録を保存しました（一部未認識）")
-  if (run.minutesOutcome === "saved") return uiT("議事録ができました")
-  if (run.minutesOutcome === "failed") return uiT("議事録化が完了しませんでした")
+  if (run.minutesOutcome) return uiT(meetingOutcomeLabels[run.minutesOutcome])
   if (run.transcriptionPercent !== undefined && run.status === "running")
-    return uiT("文字起こし中") + (run.transcriptionPercent === null ? "" : " " + run.transcriptionPercent + "%")
+    return uiT(meetingStepLabels.transcription) + (run.transcriptionPercent === null ? "" : " " + run.transcriptionPercent + "%")
   if (!run.detail && run.status !== "running" && run.activity === "generating-minutes") return uiT("議事録の生成")
   return run.detail ?? (run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
 }

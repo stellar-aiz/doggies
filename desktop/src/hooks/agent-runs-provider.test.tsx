@@ -158,10 +158,10 @@ describe("AgentRunsProvider（#1395）", () => {
     const view = render(<AgentRunsProvider><Observer /></AgentRunsProvider>)
 
     expect(observed()).toEqual([
-      "/proj/a::meeting::listen-3|ProjA|meeting|generating-minutes|running",
+      "/proj/a::meeting::listen-3|ProjA|meeting|recording|running",
       "/proj/a::meeting::listen-1|ProjA|meeting|listening|running",
       // レジストリに無いプロジェクトはフォルダ名へフォールバックする
-      "/proj/b::meeting::listen-2|b|meeting|generating-minutes|running",
+      "/proj/b::meeting::listen-2|b|meeting|recording|running",
     ])
     listenMock.current = {
       ...listenMock.current,
@@ -170,8 +170,8 @@ describe("AgentRunsProvider（#1395）", () => {
     view.rerender(<AgentRunsProvider><Observer /></AgentRunsProvider>)
     expect(observed()).toEqual([
       "/proj/a::meeting::listen-1|ProjA|meeting|listening|running",
-      "/proj/b::meeting::listen-2|b|meeting|generating-minutes|running",
-      "/proj/a::meeting::listen-3|ProjA|meeting|generating-minutes|failed",
+      "/proj/b::meeting::listen-2|b|meeting|recording|running",
+      "/proj/a::meeting::listen-3|ProjA|meeting|recording|failed",
     ])
   })
 
@@ -522,6 +522,8 @@ describe("AgentRunsProvider 終了の保持（#1400）", () => {
 
     // 議事録生成中も同じ 1 行（旧実装は listen 行の終了 + post 行の 2 行になっていた）。
     rerender({ ...base, phase: "post", stopRequested: true })
+    expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|recording|running"])
+    rerender({ ...base, phase: "post", stopRequested: true, postStep: "minutes" })
     expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|generating-minutes|running"])
     expect(notification.send).not.toHaveBeenCalled()
 

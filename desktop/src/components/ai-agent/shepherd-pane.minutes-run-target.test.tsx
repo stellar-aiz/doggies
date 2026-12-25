@@ -105,7 +105,7 @@ function WorkRail() {
     <div>
       <button onClick={() => selectProject(A)}>Aを表示</button>
       <button onClick={() => selectProject(B)}>Bを表示</button>
-      {agentRuns.filter((run) => run.activity === "generating-minutes").map((run) => (
+      {agentRuns.filter((run) => run.target?.kind === "meeting").map((run) => (
         <button
           key={run.id}
           data-status={run.status}

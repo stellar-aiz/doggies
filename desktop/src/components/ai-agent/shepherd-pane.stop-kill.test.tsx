@@ -157,9 +157,8 @@ const expectCenteredOverlay = (name: string) => {
   expect(heading.closest('[role="status"]')!.className).toMatch(/\bbg-background\//)
 }
 
-describe("ShepherdPane の終了処理中の見出し（#3361）", () => {
+describe("ShepherdPane の終了後の処理詳細（#522）", () => {
   const heading = () => screen.queryByRole("heading", { name: "会議の終了処理中です" })
-  const expectStoppingOverlay = () => expectCenteredOverlay("会議の終了処理中です")
 
   it("聞き取り中は出さず、「終了」を押した後は強制終了と並べて出す", () => {
     sessionMock.current = generatingSession({ phase: "live", stopRequested: false })
@@ -168,19 +167,27 @@ describe("ShepherdPane の終了処理中の見出し（#3361）", () => {
 
     sessionMock.current = generatingSession({ phase: "live", stopRequested: true })
     rerender(paneTree())
-    expect(heading()).toBeTruthy()
-    expectStoppingOverlay()
+    expect(heading()).toBeNull()
+    expect(screen.getByText("会議を終了中")).toBeTruthy()
     const kill = screen.getByRole("button", { name: "強制終了" })
     expect(kill.closest("[data-meeting-progress-overlay]")).toBeNull()
     fireEvent.click(kill)
     expect(killMock).toHaveBeenCalledWith("listen-1", "force_button")
   })
 
-  it("会議後の処理の間は進捗と強制終了を残したまま出す", () => {
+  it("再検出した停止中の会議には工程と戻るだけを表示し、強制終了を許可しない", () => {
+    sessionMock.current = generatingSession({ phase: "live", stopRequested: true, rediscovered: true })
+    renderPane()
+    expect(screen.getByText("会議を終了中")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "戻る" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "強制終了" })).toBeNull()
+  })
+
+  it("文字起こしの進捗が未取得でも工程と強制終了を表示する", () => {
     sessionMock.current = generatingSession({ postStep: "transcription" })
     renderPane()
-    expect(heading()).toBeTruthy()
-    expectStoppingOverlay()
+    expect(heading()).toBeNull()
+    expect(screen.getByText("文字起こし中")).toBeTruthy()
     expect(screen.getByText("会議後の処理")).toBeTruthy()
     const kill = screen.getByRole("button", { name: "強制終了" })
     expect(kill.closest("[data-meeting-progress-overlay]")).toBeNull()
@@ -220,7 +227,7 @@ describe("ShepherdPane の開始処理中の見出し（#3442）", () => {
   const startingSession = (overrides: Partial<ListenSession> = {}) =>
     generatingSession({ phase: "live", liveStatus: "starting", stopRequested: false, ...overrides })
 
-  it("開始直後は終了処理中と同じ形で中央に出し、下の「終了」を押せる", () => {
+  it("開始直後は見出しを中央に出し、下の「終了」を押せる", () => {
     sessionMock.current = startingSession()
     renderPane()
     expectCenteredOverlay("会議の開始処理中です")
@@ -240,11 +247,11 @@ describe("ShepherdPane の開始処理中の見出し（#3442）", () => {
     expect(starting()).toBeNull()
   })
 
-  it("開始処理中に「終了」を押したら終了処理中の見出しだけにする", () => {
+  it("開始処理中に「終了」を押したら開始・終了の見出しを出さない", () => {
     sessionMock.current = startingSession({ stopRequested: true })
     renderPane()
     expect(starting()).toBeNull()
-    expect(stopping()).toBeTruthy()
+    expect(stopping()).toBeNull()
   })
 
   it("エラーでは消えてエラーを見せる", () => {

@@ -7,6 +7,19 @@ export type MeetingStatus = {
   transcriptionPercent?: number | null
 }
 
+export const meetingStepLabels = {
+  stopping: "会議を終了中",
+  recording: "録音を確定中",
+  transcription: "文字起こし中",
+  minutes: "議事録を生成中",
+} as const
+
+export const meetingOutcomeLabels = {
+  saved: "議事録ができました",
+  partial: "議事録を保存しました（一部未認識）",
+  failed: "議事録化が完了しませんでした",
+} as const
+
 /** 保存を確認した後のエラーは詳細に残し、議事録の保存結果は変えない。 */
 export function meetingStatus(session: Pick<ListenSession,
   "phase" | "stopRequested" | "postStep" | "postProgress" | "minutes" | "errorMsg"

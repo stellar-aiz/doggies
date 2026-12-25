@@ -252,7 +252,8 @@ describe("AgentRail 終了行（#1400）", () => {
 describe("稼働事実と表示文言の分離", () => {
   it.each([
     ["listening", "聞き取り中", "Recording"],
-    ["stopping", "停止中", "Stopping"],
+    ["stopping", "会議を終了中", "Ending meeting"],
+    ["recording", "録音を確定中", "Finalizing recording"],
     ["generating-minutes", "議事録を生成中", "Generating minutes"],
     ["importing-minutes", "外部の記録を議事録化中", "Generating minutes from external recordings"],
     ["regenerating-minutes", "議事録を再生成中", "Regenerating minutes"],
