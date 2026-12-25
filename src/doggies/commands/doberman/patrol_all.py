@@ -36,6 +36,7 @@ from doggies.commands.doberman import (
     context_proposals,
     context_reflect,
     event_handlers,
+    groom,
     index_refresh,
     object_catalog,
     patrol,
@@ -84,6 +85,8 @@ CHECK_DIAGNOSTICS = {
     ),
     # 確認の記録 patrol-check.json の読み書き（#223）。
     "patrol_check_unreadable": (("reason",), (), (), False),
+    # patrol の groom_kept.permission_required は規則7の案件許可なし。freed_bytes はローカルの削除量。
+    "patrol_groom_failed": (("reason",), (), (), True),
     "patrol_check_write_failed": (("reason",), (), (), True),
     # 自動整備が受け取った変更ありの確認に片付けを記録したか（#238）。しなかった理由は no_check_id（識別子なし）・
     # not_clean（未了、または対象に left・rejected・失敗・残り、失敗・残りの件数不明〈#246〉）・check_mismatch（最新の
@@ -232,6 +235,18 @@ class _Observation:
         if patrol_sources.UNREADABLE in current.values():
             self.unreadable.add(target)
         return _changed(self.project, self.log, target, current)
+
+    def load_snapshots(self, targets: list[str]) -> bool:
+        """自動整備を終えた対象の入力を観測に反映する。"""
+        for target in targets:
+            try:
+                snapshot = pinned_files.read_document(self.project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+            except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+                self.log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
+                return False
+            if snapshot is not None:
+                self.snapshots[target] = snapshot
+        return True
 
     def save_files(self, when: str, *, ready: bool) -> bool:
         """変更検知用の前回成功分とは別に、読取不能も含む今回の観測を共有する。"""
@@ -507,11 +522,14 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
         now = _now()
         recorded: _Check | None = None
         context: dict | None = None
+        groom_due = False
         try:
             with acquire_patrol_lock(project):
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
+                if readable and reason == "not_yet":
+                    groom_due = groom.automatic(project, log, clock=_now)
                 if reason in CHECKED_REASONS:
                     context = _check_context(project, log)
                 if context is None or context["status"] != "failed":
@@ -523,13 +541,16 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
             reason = "running"
         if (
             reason in ("not_yet", RECENTLY_CHECKED)
+            and not groom_due
             and saved
             and readable
             and (not last or _clean(last))
             and (recorded or reason == RECENTLY_CHECKED)
         ):
             index_refresh.automatic(project, backend_name, log)
-        due = reason in DUE_REASONS
+        if groom_due:
+            reason = "groom"
+        due = groom_due or reason in DUE_REASONS
         previous = observation.previous
         current = recorded or previous
         log.event_sync(
@@ -766,6 +787,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, previous, observation)
                 if reason not in DUE_REASONS and reason != "not_yet":
                     return _skip(reason, json_output)
+                if readable:  # 台帳を読めなければ当日停止を確認できない
+                    groom.automatic(project, log, clock=_now, execute_if=_enabled)
             if targets:
                 result = _run(
                     project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
@@ -778,16 +801,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             reflect_failed = _reflect_context(project, log, backend_name, auto=auto)
             _assign_tidy(project, log, reflect_failed=reflect_failed, json_output=json_output)
             if auto and clean:
-                for target in targets:
-                    try:
-                        snapshot = pinned_files.read_document(
-                            project, LEDGER_RELDIR / "patrol-sources", target + ".json"
-                        )
-                    except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
-                        log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
-                        return result
-                    if snapshot is not None:
-                        observation.snapshots[target] = snapshot
+                if not observation.load_snapshots(targets):
+                    return result
                 clean = (
                     readable
                     and not observation.unreadable

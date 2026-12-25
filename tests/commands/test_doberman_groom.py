@@ -123,6 +123,53 @@ def _ids(payload: dict, rule: int) -> set[str]:
     return {item["id"] for item in payload["candidates"] if item["rule"] == rule}
 
 
+def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
+    from doggies.commands.doberman.groom_rules import Rule
+
+    project, _ = _fixture(tmp_path, datetime.now())
+    monkeypatch.setitem(groom.RULES, 8, Rule(unit="sessions", reason="new", text="", loses=""))
+    monkeypatch.setattr(groom, "scan", lambda *a, **kw: ([{"id": "new", "rule": 8}], [], []))
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        assert not groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+
+
+def test_patrol_groom_protects_originals_and_reports_partial_failure(tmp_path, monkeypatch):
+    from doggies.commands import project_settings
+
+    isolate_temp(monkeypatch, tmp_path)
+    now = datetime.now()
+    project, ts = _fixture(tmp_path, now)
+    project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
+    expired = make_folder("husky", project, husky_conversation(project, now, 45))
+    recent = make_folder("doberman", project, doberman_conversation(project, now, 1))
+    sessions = project / ".doggies/sessions"
+    delete = groom._delete
+
+    def fail_one(root, parent, name, *, directory):
+        if name == "onsite.wav":
+            raise PermissionError()
+        return delete(root, parent, name, directory=directory)
+
+    monkeypatch.setattr(groom, "_delete", fail_one)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: False)
+        assert (sessions / ts["a"] / "audio.wav").exists()
+        assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+    assert not (sessions / ts["a"] / "audio.wav").exists()
+    assert not (sessions / ts["a"] / "transcription").exists()
+    assert (sessions / ts["a"] / "transcript.txt").exists()
+    assert (sessions / ts["c"] / "audio.wav").exists()
+    assert (sessions / ts["e"] / "onsite.wav").exists()
+    assert not (sessions / ts["e"] / "remote.wav").exists()
+    assert len(list((project / ".doggies/logs/husky").iterdir())) == 20
+    assert not exists(expired) and exists(recent)
+    path = next(project.glob(".doggies/logs/doberman/*-patrol-all/events.jsonl"))
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    summary = next(e["payload"] for e in events if e["event"] == "groom_applied")
+    assert summary["deleted"] > 0 and summary["failed"] == 1 and summary["freed_bytes"] > 0
+    assert any(e["payload"].get("reason") == "permission_required" for e in events)
+
+
 def test_plan_lists_candidates_and_deletes_nothing(tmp_path):
     """AC-1。Issue #350 AC-1: 候補の一覧は保存せず、最後の envelope に保存先も無い。"""
     project, _ = _fixture(tmp_path, datetime.now())

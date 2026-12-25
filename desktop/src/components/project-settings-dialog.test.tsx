@@ -142,6 +142,17 @@ describe("ProjectSettingsDialog", () => {
     expect(setProjectSettingMock).not.toHaveBeenCalled()
   })
 
+  it("未設定の録音自動削除はオンで表示し、外した案件に false を保存する", async () => {
+    stubSettings("strategy")
+    getProjectTypeMock.mockResolvedValue("strategy")
+    render(<ProjectTypeProvider><Harness /></ProjectTypeProvider>)
+    const box = await screen.findByRole("checkbox", { name: /30日以上経った議事録のない録音/ })
+    expect(box.getAttribute("aria-checked")).toBe("true")
+    fireEvent.click(box)
+    fireEvent.click(screen.getByText("保存"))
+    await waitFor(() => expect(setProjectSettingMock).toHaveBeenCalledWith(expect.anything(), DIR, "doberman.auto_delete_recordings", "false"))
+  })
+
   it("自動整備は未設定なら有効で表示し、外して保存すると doberman.auto_patrol に false を書く（#3489 AC-10）", async () => {
     stubSettings("strategy")
     getProjectTypeMock.mockResolvedValue("strategy")

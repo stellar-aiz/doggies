@@ -1,5 +1,5 @@
 // 「容量を減らす」ダイアログ（Issue #350）の専用検証エントリ。production config から参照しない。
-// maintenance-init.config.mjs と同じ仕組みで、起動を許す verb を `doberman groom` だけにしたもの。実ダイアログを描画し、
+// 実ダイアログと案件設定（?settings）を描画し、
 // doggies の起動（lib/doggies.ts の spawnDoggies）だけを dev server 経由の実 CLI に差し替える。CLI は worktree の .venv の
 // doggies を、VITE_DOGGIES_FIXTURE_HOME の HOME で起動する（利用者の ~/.doggies/config には触れない）。
 //
@@ -31,7 +31,18 @@ const doggiesModule = path.resolve('src/lib/doggies.ts').replaceAll('\\', '/')
 // 別のページから dev server へ POST されても doggies を起動させない（CSRF）。起動ごとの乱数を shim に埋め、
 // ヘッダーで照合する。Origin はこの dev server 自身だけ、起動できるのはダイアログが実際に呼ぶ verb だけ。
 const token = randomBytes(32).toString('hex')
-const ALLOWED_VERBS = new Set(['doberman groom'])
+const projects = JSON.parse(fs.readFileSync(path.join(home, 'free-up.json'), 'utf8'))
+const settingsProjects = new Set([projects.project, projects.empty_project])
+function allowedCommand(args) {
+  const verb = args.slice(0, 2).join(' ')
+  if (['doberman groom', 'connector list', 'plugin list'].includes(verb)) return true
+  if (verb !== 'project settings') return false
+  const [project, key] = args.slice(args.indexOf('--') + 1)
+  if (!settingsProjects.has(project)) return false
+  if (['list', 'get'].includes(args[2])) return true
+  return args[2] === 'set' && args[3] === '--json' && args[4] === '--' && args.length === 8 &&
+    (key === 'doberman.auto_delete_recordings' || key === 'project.type') && args[5] === project
+}
 // 子に渡す env は doggies（uv の venv）の起動に要るものだけ。HOME は fixture に差し替える。
 const CHILD_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ', 'SYSTEMROOT', 'PATHEXT', 'COMSPEC']
 // Windows の一時領域と端末内の領域（会議のロックの置き場）も fixture HOME の中へ向ける（TEMP は free-up.json の conversation_temp）。
@@ -72,7 +83,7 @@ export async function spawnDoggies(options) {
     if (!line.trim()) continue
     try { lines.push(JSON.parse(line)) } catch { options.onUnparseableLine?.(line) }
   }
-  const scanning = !options.args.includes('--only-stdin')
+  const scanning = options.args[1] === 'groom' && !options.args.includes('--only-stdin')
   const mode = new URLSearchParams(location.search).get('scan') ?? 'real'
   const shaped = scanning ? reshape(lines, mode) : { lines, hold: false }
   // 単位ごとに少し間を空けて渡す（届いた順に画面が変わることを見せる）。
@@ -125,7 +136,7 @@ export default defineConfig({
             const { args, stdinLine } = request ?? {}
             if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) return reject(res, 400)
             if (stdinLine !== undefined && (typeof stdinLine !== 'string' || stdinLine.includes('\n'))) return reject(res, 400)
-            if (!ALLOWED_VERBS.has(args.slice(0, 2).join(' '))) {
+            if (!allowedCommand(args)) {
               process.stderr.write(`[uat] rejected verb: ${args.slice(0, 2).join(' ')}\n`)
               return reject(res, 403)
             }

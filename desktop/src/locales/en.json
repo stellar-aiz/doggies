@@ -1,4 +1,5 @@
 {
+  "30日以上経った議事録のない録音なども自動削除する（共有先からも原本が消える可能性があります）": "Also automatically delete recordings at least 30 days old, including those without minutes. Originals may also be removed from shared storage.",
   "残り約 {{minutes}} 分": "~{{minutes}} min left",
   "文字起こし中": "Transcribing",
   "文字起こしで {{count}} 区間を完全に認識できませんでした。": "Some audio could not be fully transcribed ({{count}} segments).",

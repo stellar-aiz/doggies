@@ -147,15 +147,17 @@ def _claude_endpoint_field(attr: str, validator_name: str) -> _FieldSpec:
     return _FieldSpec(get=lambda s: getattr(s.llm, attr) or None, set=save, default_layer="user", user_only=True)
 
 
-def _get_auto_patrol(s: Settings) -> str | None:
-    value = s.extra_value(_AUTO_PATROL)
-    return None if value is None else json.dumps(value)
+def _patrol_flag(path: tuple[str, str], *, fixed: bool = False) -> _FieldSpec:
+    def get(s: Settings) -> str | None:
+        value = s.extra_value(path)
+        return None if value is None else json.dumps(value)
 
+    def save(s: Settings, value: str) -> None:
+        if value not in ("true", "false"):
+            raise SettingsKeyError(f"{'.'.join(path)} の値が不正です: {value!r}（有効な値: true, false）")
+        s.set_extra_value(path, value == "true")
 
-def _set_auto_patrol(s: Settings, value: str) -> None:
-    if value not in ("true", "false"):
-        raise SettingsKeyError(f"doberman.auto_patrol の値が不正です: {value!r}（有効な値: true, false）")
-    s.set_extra_value(_AUTO_PATROL, value == "true")
+    return _FieldSpec(get=get, set=save, default_layer="project", fixed_layer=fixed)
 
 
 def _set_delayed_transcription(s: Settings, value: str) -> None:
@@ -203,7 +205,8 @@ FIELDS: dict[str, _FieldSpec] = {
     ),
     "project.type": _FieldSpec(get=_get_project_type, set=_set_project_type, default_layer="project"),
     # Doberman の自動整備を止める（false、#3489）。未設定は有効。案件ごとの判断なので既定層は project。
-    "doberman.auto_patrol": _FieldSpec(get=_get_auto_patrol, set=_set_auto_patrol, default_layer="project"),
+    "doberman.auto_patrol": _patrol_flag(_AUTO_PATROL),
+    "doberman.auto_delete_recordings": _patrol_flag(("doberman", "auto_delete_recordings"), fixed=True),
     # LLM backend の既定（#2037）。個人の好みなので既定層は user。案件単位で固定したいときだけ
     # `--layer project` で上書きする（例: codex 非対応の stage を回す案件）。secret ではない。
     "llm.backend": _FieldSpec(
@@ -353,6 +356,8 @@ def _check_connector_layer(dir_path: Path, key: str, spec: _FieldSpec, layer: st
     declared = spec.declared
     org_item = declared is not None and declared.layer == "org"
     if layer not in (None, spec.default_layer) and not (layer == "user" and org_item):
+        if declared is None:
+            raise SettingsKeyError(f"{key} は {spec.default_layer} 層だけに設定できます")
         where = f"{spec.default_layer} 層" + ("か user 層" if org_item else "")
         raise SettingsKeyError(
             f"{key} は connector が {spec.default_layer} 層に宣言した設定です（{where}にだけ置けます）"
