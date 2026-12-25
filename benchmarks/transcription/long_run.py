@@ -87,6 +87,8 @@ def collect(args, audio):
 
 
 def measure(args):
+    if "transcribe-cpp" not in ft._RUNTIMES or not hasattr(ft, "model_path_for_key"):
+        raise SystemExit("60分試験は評価時の 81df7f0 を使ってください（benchmarks/transcription/README.md 参照）。")
     folder = args.audio.resolve().parent / f"{args.audio.stem}-{args.engine}-{args.trial}"
     folder.mkdir()
     audio = folder / "audio.wav"

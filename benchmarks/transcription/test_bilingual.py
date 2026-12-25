@@ -15,7 +15,10 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "src")
 
 class Routing(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.apple, self.qwen = t.RECOGNIZERS
+        # 評価当時の候補を固定し、製品側での標準方式の変更や並び順に依存させない。
+        post = frozenset({t.Purpose.POST_MEETING})
+        self.apple = t.Recognizer("doggies-speech", None, None, post, t.FIXED_20)
+        self.qwen = t.Recognizer("transcribe-cpp", "qwen3-asr-0.6b", frozenset({"ja", "en"}), post, t.SNAP_25)
         self.haas = replace(self.qwen, runtime="haas", model="haas", languages=frozenset({"ja"}))
         self.moon = replace(self.qwen, runtime="moon", model="moon", languages=frozenset({"en"}))
         self.rows = (self.apple, self.haas, self.moon)
