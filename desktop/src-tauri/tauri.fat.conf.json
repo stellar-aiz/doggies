@@ -1,5 +1,13 @@
 {
+  "build": {
+    "beforeBundleCommand": "node src-tauri/prepare-fat-nsis.mjs"
+  },
   "bundle": {
+    "windows": {
+      "nsis": {
+        "template": "target/installer-fat.nsi"
+      }
+    },
     "resources": {
       "binaries/deps-pack": "deps-pack"
     }
