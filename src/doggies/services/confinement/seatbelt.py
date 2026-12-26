@@ -50,7 +50,7 @@ from doggies.services.ca_bundle import ca_bundle_env
 from doggies.services.confinement import _seatbelt_base_policy as base_policy
 from doggies.services.confinement import child_stderr
 from doggies.services.llm import auth_relay, claude_credentials
-from doggies.services.runlog_recovery import close_session, open_session
+from doggies.services.confinement.session_tmp import SessionTmp
 
 log = logging.getLogger(__name__)
 
@@ -676,11 +676,13 @@ def run_seatbelt(
     """
     _ensure_available()
     project = Path(project_dir).resolve()
-    keep_session_tmp = conversation_id is not None
-    session_tmp = _conversation_session_tmp(conversation_id) if keep_session_tmp else _new_session_tmp()
+    if conversation_id is not None:
+        session = SessionTmp(project, _conversation_session_tmp(conversation_id), keep=True)
+    else:
+        session = SessionTmp(project, _new_session_tmp())
     profile = build_profile(
         project=project,
-        session_tmp=session_tmp,
+        session_tmp=session.path,
         backend_name=backend_name,
         tool_roots=tool_roots,
         bind_roots=bind_roots,
@@ -693,7 +695,7 @@ def run_seatbelt(
         cmd = build_sandbox_exec_command(prof_path, argv, project)
         log.info("seatbelt: bind_roots=%s", [str(r) for r in bind_roots])
         log.info("seatbelt: %s", " ".join(cmd))
-        env = _confined_env(session_tmp, backend_name) | open_session(project, session_tmp)
+        env = _confined_env(session.path, backend_name) | session.open()
         # stderr は tee して親の RunLog に残す（#2078）。stdout は --json wire なので触らない。
         relay = _start_auth_relay(env, backend_name)
         try:
@@ -704,12 +706,7 @@ def run_seatbelt(
     finally:
         with contextlib.suppress(OSError):
             os.unlink(prof_path)
-        close_session(project, session_tmp)
-        # 資格情報（``.credentials.json``）を含むので run 終了時に必ず消す（#1552）。
-        # **会話に紐づく session tmp は消さない**（#1662）: 次のターンの ``--resume`` が
-        # ここの session state を読む。0700 の親（``~/.doggies/conversations``。#2610）配下に残る。
-        if not keep_session_tmp:
-            shutil.rmtree(session_tmp, ignore_errors=True)
+        session.close()
 
 
 class SeatbeltWorker:
@@ -727,15 +724,13 @@ class SeatbeltWorker:
         name: str,
         proc: asyncio.subprocess.Process,
         profile_path: str,
-        project: Path,
-        session_tmp: Path,
+        session: SessionTmp,
         relay: auth_relay.CredentialRelay | None = None,
     ) -> None:
         self._name = name
-        self._project = project
         self._proc = proc
         self._profile_path = profile_path
-        self._session_tmp = session_tmp
+        self._session = session
         self._relay = relay
 
     @property
@@ -767,8 +762,7 @@ class SeatbeltWorker:
                 self._relay = None
             with contextlib.suppress(OSError):
                 os.unlink(self._profile_path)
-            await asyncio.to_thread(close_session, self._project, self._session_tmp)
-            shutil.rmtree(self._session_tmp, ignore_errors=True)
+            await asyncio.to_thread(self._session.close)
 
 
 async def _prepare_auth_env(
@@ -814,8 +808,8 @@ async def launch_seatbelt(
     """
     _ensure_available()
     project = Path(project_dir).resolve()
-    session_tmp = _new_session_tmp()
-    profile = build_profile(project=project, session_tmp=session_tmp, backend_name=backend_name, tool_roots=tool_roots)
+    session = SessionTmp(project, _new_session_tmp())
+    profile = build_profile(project=project, session_tmp=session.path, backend_name=backend_name, tool_roots=tool_roots)
     fd, prof_path = tempfile.mkstemp(prefix="doggies-seatbelt-", suffix=".sb")
     relay = None
     try:
@@ -823,8 +817,8 @@ async def launch_seatbelt(
         os.close(fd)
         cmd = build_sandbox_exec_command(prof_path, argv, project)
         log.info("seatbelt launch: %s", " ".join(cmd))
-        env, relay = await _prepare_auth_env(session_tmp, backend_name)
-        env |= await asyncio.to_thread(open_session, project, session_tmp)
+        env, relay = await _prepare_auth_env(session.path, backend_name)
+        env |= await asyncio.to_thread(session.open)
         # NOTE: stderr は継承のまま。#2078（confined 子の stderr を親の RunLog へ tee）は
         # one-shot ``run`` のみが対象で、launch は意思決定 #4 で別 Issue へ送っている
         # （worker の寿命と RunLog の寿命が一致しない）。同じ穴がここに残っている。
@@ -834,13 +828,10 @@ async def launch_seatbelt(
             relay.close()
         with contextlib.suppress(OSError):
             os.unlink(prof_path)
-        await asyncio.to_thread(close_session, project, session_tmp)
-        shutil.rmtree(session_tmp, ignore_errors=True)
+        await asyncio.to_thread(session.close)
         raise
     # 起動できた後の session tmp の始末は SeatbeltWorker.wait() が持つ（worker の寿命 = 実行中の犬）。
-    return SeatbeltWorker(
-        name=name, proc=proc, profile_path=prof_path, project=project, session_tmp=session_tmp, relay=relay
-    )
+    return SeatbeltWorker(name=name, proc=proc, profile_path=prof_path, session=session, relay=relay)
 
 
 def enforcement() -> confinement.Enforcement:

@@ -27,6 +27,7 @@ import pytest
 from doggies.services import confinement
 from doggies.services.confinement import _seatbelt_base_policy as base_policy
 from doggies.services.confinement import seatbelt
+from doggies.services.confinement.session_tmp import SessionTmp
 from tests.commands.conftest import FakeAsyncProc
 from tests.services.confinement import canary
 
@@ -1225,8 +1226,7 @@ def test_seatbelt_worker_satisfies_confined_worker_protocol(tmp_path):
         name="cn",
         proc=FakeAsyncProc(),  # type: ignore[arg-type]
         profile_path=str(prof_path),
-        project=tmp_path,
-        session_tmp=session_tmp,
+        session=SessionTmp(tmp_path, session_tmp),
     )
     assert isinstance(w, confinement.ConfinedWorker)
 
@@ -1240,8 +1240,7 @@ async def test_seatbelt_worker_astop_sends_sigterm(tmp_path):
         name="cn",
         proc=proc,  # type: ignore[arg-type]
         profile_path=str(prof_path),
-        project=tmp_path,
-        session_tmp=session_tmp,
+        session=SessionTmp(tmp_path, session_tmp),
     )
     await w.astop()
     assert proc.terminated is True
@@ -1257,8 +1256,7 @@ async def test_seatbelt_worker_kill_sends_sigkill(tmp_path):
         name="cn",
         proc=proc,  # type: ignore[arg-type]
         profile_path=str(prof_path),
-        project=tmp_path,
-        session_tmp=session_tmp,
+        session=SessionTmp(tmp_path, session_tmp),
     )
     await w.kill()
     assert proc.killed is True
@@ -1274,8 +1272,7 @@ async def test_seatbelt_worker_wait_removes_profile_temp_and_session_tmp(tmp_pat
         name="cn",
         proc=proc,  # type: ignore[arg-type]
         profile_path=str(prof_path),
-        project=tmp_path,
-        session_tmp=session_tmp,
+        session=SessionTmp(tmp_path, session_tmp),
     )
     (session_tmp / seatbelt.CLAUDE_CONFIG_DIRNAME).mkdir()  # 子が作った config home 相当
     rc = await w.wait()

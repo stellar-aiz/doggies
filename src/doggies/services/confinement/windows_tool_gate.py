@@ -24,9 +24,9 @@ from pathlib import Path
 
 from doggies.services import confinement
 from doggies.services.confinement import child_stderr
+from doggies.services.confinement.session_tmp import SessionTmp
 from doggies.services.llm import auth_relay
 from doggies.services.runlog import merge_handoffs, record_or_handoff
-from doggies.services.runlog_recovery import close_session, open_session
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +143,11 @@ def _remove_session_tmp(path: Path) -> None:
         pass
     except OSError:
         log.exception("Failed to remove Windows session temporary directory")
+
+
+def _new_session(project: Path) -> SessionTmp:
+    """単発の session tmp を作る。終わったら長いパスに対応した消し方で消す。"""
+    return SessionTmp(project, Path(tempfile.mkdtemp(prefix="doggies-toolgate-")), remove=_remove_session_tmp)
 
 
 def _create_junction(target: Path, link: str) -> None:
@@ -307,16 +312,14 @@ def run(
     project = Path(project_dir).resolve()
     # 会話継続（#1662）: 安定 dir は次ターンのために消さない。単発は per-run で作って捨てる。
     if conversation_id:
-        session_tmp = _conversation_session_tmp(conversation_id)
-        ephemeral = False
+        session = SessionTmp(project, _conversation_session_tmp(conversation_id), keep=True)
     else:
-        session_tmp = Path(tempfile.mkdtemp(prefix="doggies-toolgate-"))
-        ephemeral = True
+        session = _new_session(project)
     relay = None
     try:
-        session = open_session(project, session_tmp)
+        handoff = session.open()
         cmd, env, relay = _prepare(
-            argv, project, session_tmp, session, backend_name=backend_name, tool_roots=tool_roots
+            argv, project, session.path, handoff, backend_name=backend_name, tool_roots=tool_roots
         )
         log.info("windows-tool-gate: launching unsandboxed confined process for project=%s", project)
         # stderr は tee して親の RunLog に残す（#2078）。stdout は --json wire なので触らない。
@@ -324,23 +327,20 @@ def run(
     finally:
         if relay is not None:
             relay.close()
-        close_session(project, session_tmp)
-        # 安定 dir（会話継続）は次ターンのため残す。単発 dir だけ #1552 の寿命規律で捨てる。
-        if ephemeral:
-            _remove_session_tmp(session_tmp)
+        session.close()
 
 
 def _prepare(
     argv: list[str],
     project: Path,
     session_tmp: Path,
-    session: dict[str, str],
+    handoff: dict[str, str],
     *,
     backend_name: str,
     tool_roots: tuple[Path, ...],
 ) -> tuple[list[str], dict[str, str], auth_relay.CredentialRelay | None]:
     """子プロセスの (cmd, env, relay) を組む。``run``（one-shot）と ``launch``（persistent）で共有する。
-    ``session`` は ``open_session`` が返した、子の RunLog の置き場と回収の記録。
+    ``handoff`` は ``SessionTmp.open`` が返した、子の RunLog の置き場と回収の記録。
 
     共通の _child_env を使う（config-home リダイレクト・TEMP/TMP・Windows system/profile env の
     補完・PASSTHROUGH_ENV allowlist・IN_CONTAINER_ENV sentinel）。ここで足すのは skills の
@@ -359,9 +359,9 @@ def _prepare(
     skills = _bridge_child_skills(config_home, backend_name)
     # 子をどの実行ファイルで起動したか（#3244）と、skills をどう届けたか（#382）。
     # host に RunLog が無ければ子の RunLog が書き写す（#3144）。
-    env |= session
+    env |= handoff
     env |= merge_handoffs(
-        session,
+        handoff,
         record_or_handoff("confined_entrypoint", enforcement=ENFORCEMENT_NAME, source=source, path=entrypoint[0]),
         record_or_handoff("child_skills_bridged", backend=backend_name, **skills),
     )
@@ -391,15 +391,13 @@ class ToolGateWorker:
         *,
         name: str,
         proc: "asyncio.subprocess.Process",
-        project: Path,
-        session_tmp: Path,
+        session: SessionTmp,
         session_dir: Path | None,
         relay: auth_relay.CredentialRelay | None = None,
     ) -> None:
         self._name = name
-        self._project = project
         self._proc = proc
-        self._session_tmp = session_tmp
+        self._session = session
         self._session_dir = session_dir
         self._relay = relay
 
@@ -429,8 +427,7 @@ class ToolGateWorker:
             if self._relay is not None:
                 await asyncio.to_thread(self._relay.close)
                 self._relay = None
-            await asyncio.to_thread(close_session, self._project, self._session_tmp)
-            _remove_session_tmp(self._session_tmp)
+            await asyncio.to_thread(self._session.close)
 
 
 async def launch(
@@ -455,12 +452,12 @@ async def launch(
     受け皿で、本 enforcement は消費しない。
     """
     project = Path(project_dir).resolve()
-    session_tmp = Path(tempfile.mkdtemp(prefix="doggies-toolgate-"))
+    session = _new_session(project)
     relay = None
     try:
-        session = await asyncio.to_thread(open_session, project, session_tmp)
+        handoff = await asyncio.to_thread(session.open)
         cmd, env, relay = _prepare(
-            argv, project, session_tmp, session, backend_name=backend_name, tool_roots=tool_roots
+            argv, project, session.path, handoff, backend_name=backend_name, tool_roots=tool_roots
         )
         log.info("windows-tool-gate: launching persistent worker for project=%s", project)
         # NOTE: stderr は継承のまま。#2078（confined 子の stderr を親の RunLog へ tee）は
@@ -470,14 +467,12 @@ async def launch(
     except BaseException:
         if relay is not None:
             await asyncio.to_thread(relay.close)
-        await asyncio.to_thread(close_session, project, session_tmp)
-        _remove_session_tmp(session_tmp)
+        await asyncio.to_thread(session.close)
         raise
     return ToolGateWorker(
         name=name,
         proc=proc,
-        project=project,
-        session_tmp=session_tmp,
+        session=session,
         session_dir=Path(session_dir) if session_dir is not None else None,
         relay=relay,
     )

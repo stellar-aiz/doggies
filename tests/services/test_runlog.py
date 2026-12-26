@@ -22,6 +22,7 @@ from doggies.services import build_identity
 from doggies.services import runlog as runlog_module
 from doggies.services import runlog_spool
 from doggies.services.confinement import IN_CONTAINER_ENV
+from doggies.services.confinement.session_tmp import SessionTmp
 from doggies.services.runlog import (
     HANDOFF_ENV,
     RunLog,
@@ -31,6 +32,7 @@ from doggies.services.runlog import (
     record_or_handoff,
 )
 from doggies.services.runlog_recovery import close_session, open_session, recover_events
+from tests.commands.conftest import FakeAsyncProc
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -1013,16 +1015,43 @@ class TestEventsSpool:
         assert leftovers(home) == []
         assert secret.read_text(encoding="utf-8") == '{"event": "secret"}\n'
 
-    @pytest.mark.parametrize(
-        "name",
-        [
+    @pytest.mark.parametrize("keep", [False, True])
+    def test_session_tmp_collects_before_it_is_removed(self, project, child, keep) -> None:
+        """引き取ってから消す。会話の session tmp は、引き取るだけで残す。"""
+        path, crash = child
+        log = crash("in-child")
+        placed: list[bool] = []
+
+        def remove(target: Path) -> None:
+            assert target == path
+            placed.append((log.dir / "events.jsonl").exists())
+
+        SessionTmp(project, path, keep=keep, remove=remove).close()
+        assert names(log.dir / "events.jsonl") == ["in-child"]
+        assert placed == ([] if keep else [True])
+
+    def test_session_tmp_is_removed_even_when_collection_fails(self, project, child, monkeypatch) -> None:
+        """資格情報を含むので、引き取りに失敗しても消す。"""
+        path, crash = child
+        crash("in-child")
+
+        def broken(_project: Path) -> dict:
+            raise RuntimeError("collection failed")
+
+        monkeypatch.setattr("doggies.services.runlog_recovery.recover_events", broken)
+        SessionTmp(project, path).close()
+        assert not path.exists()
+
+    @pytest.fixture(
+        params=[
             pytest.param("seatbelt", marks=posix_only),
             pytest.param("bwrap", marks=posix_only),
             "windows_tool_gate",
-        ],
+        ]
     )
-    def test_every_enforcement_hands_over_and_collects(self, project, home, monkeypatch, name) -> None:
-        """AC-3: どの隔離方式でも、子が配置せずに落ちた分を session tmp を消す前に引き取る。"""
+    def enforcement(self, request, monkeypatch):
+        """認証と実際の隔離だけを外した enforcement の module。"""
+        name = request.param
         module = importlib.import_module(f"doggies.services.confinement.{name}")
         if name == "windows_tool_gate":
             monkeypatch.setattr(module, "_child_env", lambda tmp, _backend: {"CLAUDE_CONFIG_DIR": str(tmp)})
@@ -1033,19 +1062,63 @@ class TestEventsSpool:
             monkeypatch.setattr(module, "_confined_env", lambda _tmp, _backend: {})
         if name == "seatbelt":
             monkeypatch.setattr(module, "_start_auth_relay", lambda *_a: None)
-        seen: dict = {}
+        return module.enforcement(), module
 
-        def crash(_cmd, *, cwd, env):
+    @pytest.fixture
+    def crash_in_child(self, monkeypatch):
+        """渡された env の子として、配置せずに落ちる。"""
+
+        def crash(cwd, env) -> RunLog:
             with monkeypatch.context() as inside:
                 inside.setenv(IN_CONTAINER_ENV, "1")
                 inside.setenv(runlog_spool.SPOOL_ENV, env[runlog_spool.SPOOL_ENV])
-                seen["log"] = abandoned(cwd, "in-child", kind="chat")
-                seen["spool"] = seen["log"]._spool
+                return abandoned(Path(cwd), "in-child", kind="chat")
+
+        return crash
+
+    def test_every_enforcement_hands_over_and_collects(
+        self, project, home, monkeypatch, enforcement, crash_in_child
+    ) -> None:
+        """AC-3: どの隔離方式でも、子が配置せずに落ちた分を session tmp を消す前に引き取る。"""
+        entry, module = enforcement
+        seen: list[tuple[RunLog, Path | None]] = []
+
+        def run(_cmd, *, cwd, env):
+            log = crash_in_child(cwd, env)
+            seen.append((log, log._spool))
             return 137
 
-        monkeypatch.setattr(module.child_stderr, "run_with_stderr_tee", crash)
-        run = {"seatbelt": "run_seatbelt", "bwrap": "run_bwrap"}.get(name, "run")
-        assert getattr(module, run)(["husky", "chat"], project_dir=project) == 137
-        assert not seen["spool"].exists()
-        assert names(seen["log"].dir / "events.jsonl") == ["in-child"]
+        monkeypatch.setattr(module.child_stderr, "run_with_stderr_tee", run)
+        assert entry.run(["husky", "chat"], project_dir=project) == 137
+        [(log, spool)] = seen
+        assert spool is not None and not spool.exists()
+        assert names(log.dir / "events.jsonl") == ["in-child"]
+        assert leftovers(home) == [] and list(runlog_spool.sessions(project)) == []
+
+    @pytest.mark.parametrize("launched", [True, False], ids=["worker-exit", "launch-failure"])
+    async def test_every_persistent_worker_collects(
+        self, project, home, monkeypatch, enforcement, crash_in_child, launched
+    ) -> None:
+        """AC-3: 常駐する子の終了時も、起動に失敗したときも、引き取ってから session tmp を消す。"""
+        entry, module = enforcement
+        seen: list[tuple[RunLog, Path | None]] = []
+
+        async def spawn(*_cmd, cwd, env, **_kwargs):
+            log = crash_in_child(cwd, env)
+            seen.append((log, log._spool))
+            if not launched:
+                raise OSError("spawn failed")
+            return FakeAsyncProc(rc=137)
+
+        monkeypatch.setattr(module.asyncio, "create_subprocess_exec", spawn)
+        if launched:
+            worker = await entry.launch(["shepherd", "listen-worker"], project_dir=project, name="w")
+            assert seen[0][1] is not None and seen[0][1].exists()
+            assert await worker.wait() == 137
+        else:
+            with pytest.raises(OSError, match="spawn failed"):
+                await entry.launch(["shepherd", "listen-worker"], project_dir=project, name="w")
+        [(log, spool)] = seen
+        assert spool is not None and not spool.exists()
+        assert names(log.dir / "events.jsonl") == ["in-child"]
         assert leftovers(home) == [] and list(runlog_spool.sessions(project)) == []

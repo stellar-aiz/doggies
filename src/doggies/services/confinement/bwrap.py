@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from doggies.services.confinement import child_stderr
-from doggies.services.runlog_recovery import close_session, open_session
+from doggies.services.confinement.session_tmp import SessionTmp
 
 import click
 
@@ -532,31 +532,26 @@ def run_bwrap(
     # 会話に紐づく session tmp は run をまたいで残す（#1662。意味と代償は
     # ``confinement.run_confined`` の docstring が正本）。破棄すると次のターンの
     # ``--resume`` が LLM CLI の session state を失う。
-    keep_session_tmp = conversation_id is not None
-    session_tmp_dir = (
-        str(_conversation_session_tmp(conversation_id))
-        if keep_session_tmp
-        else tempfile.mkdtemp(prefix="doggies-bwrap-")
-    )
+    if conversation_id is not None:
+        session = SessionTmp(project, _conversation_session_tmp(conversation_id), keep=True)
+    else:
+        session = SessionTmp(project, Path(tempfile.mkdtemp(prefix="doggies-bwrap-")))
     try:
-        session_tmp = Path(session_tmp_dir)
         cmd = build_bwrap_command(
             bwrap_bin,
             argv,
             project,
-            session_tmp,
+            session.path,
             backend_name=backend_name,
             tool_roots=tool_roots,
             bind_roots=bind_roots,
         )
         log.info("bwrap: %s", " ".join(cmd))
         # stderr は tee して親の RunLog に残す（#2078）。stdout は --json wire なので触らない。
-        env = _confined_env(session_tmp, backend_name) | open_session(project, session_tmp)
+        env = _confined_env(session.path, backend_name) | session.open()
         return child_stderr.run_with_stderr_tee(cmd, cwd=project, env=env)
     finally:
-        close_session(project, Path(session_tmp_dir))
-        if not keep_session_tmp:
-            shutil.rmtree(session_tmp_dir, ignore_errors=True)
+        session.close()
 
 
 class BwrapWorker:
@@ -570,11 +565,10 @@ class BwrapWorker:
     無いため、新規の stop-sentinel は不要（worker 側の変更ゼロで載る）。
     """
 
-    def __init__(self, *, name: str, proc: asyncio.subprocess.Process, project: Path, session_tmp_dir: str) -> None:
+    def __init__(self, *, name: str, proc: asyncio.subprocess.Process, session: SessionTmp) -> None:
         self._name = name
-        self._project = project
         self._proc = proc
-        self._session_tmp_dir = session_tmp_dir
+        self._session = session
 
     @property
     def name(self) -> str:
@@ -595,8 +589,7 @@ class BwrapWorker:
         try:
             return await self._proc.wait()
         finally:
-            await asyncio.to_thread(close_session, self._project, Path(self._session_tmp_dir))
-            shutil.rmtree(self._session_tmp_dir, ignore_errors=True)
+            await asyncio.to_thread(self._session.close)
 
 
 async def launch_bwrap(
@@ -622,23 +615,21 @@ async def launch_bwrap(
     """
     bwrap_bin = _ensure_available()
     project = Path(project_dir).resolve()
-    session_tmp_dir = tempfile.mkdtemp(prefix="doggies-bwrap-")
+    session = SessionTmp(project, Path(tempfile.mkdtemp(prefix="doggies-bwrap-")))
     try:
-        session_tmp = Path(session_tmp_dir)
         cmd = build_bwrap_command(
-            bwrap_bin, argv, project, session_tmp, backend_name=backend_name, tool_roots=tool_roots
+            bwrap_bin, argv, project, session.path, backend_name=backend_name, tool_roots=tool_roots
         )
         log.info("bwrap launch: %s", " ".join(cmd))
         # NOTE: stderr は継承のまま。#2078（confined 子の stderr を親の RunLog へ tee）は
         # one-shot ``run`` のみが対象で、launch は意思決定 #4 で別 Issue へ送っている
         # （worker の寿命と RunLog の寿命が一致しない）。同じ穴がここに残っている。
-        env = _confined_env(session_tmp, backend_name) | await asyncio.to_thread(open_session, project, session_tmp)
+        env = _confined_env(session.path, backend_name) | await asyncio.to_thread(session.open)
         proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(project), env=env)
     except BaseException:
-        await asyncio.to_thread(close_session, project, Path(session_tmp_dir))
-        shutil.rmtree(session_tmp_dir, ignore_errors=True)
+        await asyncio.to_thread(session.close)
         raise
-    return BwrapWorker(name=name, proc=proc, project=project, session_tmp_dir=session_tmp_dir)
+    return BwrapWorker(name=name, proc=proc, session=session)
 
 
 def enforcement() -> confinement.Enforcement:

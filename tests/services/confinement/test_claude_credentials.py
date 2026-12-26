@@ -99,6 +99,7 @@ def test_explicit_auth_never_reads_or_refreshes_normal_login(config, monkeypatch
 
 async def test_worker_exit_stops_relay_before_removing_config(config):
     from doggies.services.confinement import seatbelt
+    from doggies.services.confinement.session_tmp import SessionTmp
     from unittest.mock import AsyncMock, Mock
 
     profile = config.parent / "p.sb"
@@ -109,8 +110,7 @@ async def test_worker_exit_stops_relay_before_removing_config(config):
         name="dummy",
         proc=Mock(wait=AsyncMock(return_value=0)),
         profile_path=str(profile),
-        project=config.parent,
-        session_tmp=config,
+        session=SessionTmp(config.parent, config),
         relay=relay,
     )
     await worker.wait()

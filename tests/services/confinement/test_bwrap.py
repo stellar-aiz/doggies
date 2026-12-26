@@ -26,6 +26,7 @@ import pytest
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
 from doggies.services.confinement import bwrap
+from doggies.services.confinement.session_tmp import SessionTmp
 from tests.commands.conftest import FakeAsyncProc
 from tests.services.confinement import canary
 
@@ -540,15 +541,20 @@ def test_runtime_sibling_write_denied_project_write_allowed(bwrap_bin, fx):
 # ---------------------------------------------------------------------------
 
 
+def _bwrap_worker(proc: FakeAsyncProc, session_tmp: Path) -> bwrap.BwrapWorker:
+    session = SessionTmp(Path("/tmp/no-project"), session_tmp)
+    return bwrap.BwrapWorker(name="cn", proc=proc, session=session)  # type: ignore[arg-type]
+
+
 def test_bwrap_worker_satisfies_confined_worker_protocol():
     proc = FakeAsyncProc()
-    w = bwrap.BwrapWorker(name="cn", proc=proc, project=Path("/tmp/no-project"), session_tmp_dir="/tmp/does-not-matter")  # type: ignore[arg-type]
+    w = _bwrap_worker(proc, Path("/tmp/does-not-matter"))
     assert isinstance(w, confinement.ConfinedWorker)
 
 
 async def test_bwrap_worker_astop_sends_sigterm():
     proc = FakeAsyncProc()
-    w = bwrap.BwrapWorker(name="cn", proc=proc, project=Path("/tmp/no-project"), session_tmp_dir="/tmp/does-not-matter")  # type: ignore[arg-type]
+    w = _bwrap_worker(proc, Path("/tmp/does-not-matter"))
     await w.astop()
     assert proc.terminated is True
     assert proc.killed is False
@@ -556,7 +562,7 @@ async def test_bwrap_worker_astop_sends_sigterm():
 
 async def test_bwrap_worker_kill_sends_sigkill():
     proc = FakeAsyncProc()
-    w = bwrap.BwrapWorker(name="cn", proc=proc, project=Path("/tmp/no-project"), session_tmp_dir="/tmp/does-not-matter")  # type: ignore[arg-type]
+    w = _bwrap_worker(proc, Path("/tmp/does-not-matter"))
     await w.kill()
     assert proc.killed is True
 
@@ -565,7 +571,7 @@ async def test_bwrap_worker_wait_removes_session_tmp_dir(tmp_path):
     session_tmp_dir = tmp_path / "session"
     session_tmp_dir.mkdir()
     proc = FakeAsyncProc(rc=3)
-    w = bwrap.BwrapWorker(name="cn", proc=proc, project=Path("/tmp/no-project"), session_tmp_dir=str(session_tmp_dir))  # type: ignore[arg-type]
+    w = _bwrap_worker(proc, session_tmp_dir)
     rc = await w.wait()
     assert rc == 3
     assert proc.waited is True
