@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -97,6 +98,10 @@ async def _launch(executable: Path, args: list[str]):
     token = _private.set(True)
     try:
         async with _profile() as profile:
+            # Windows が親に付けた互換設定を継承すると Edge が再起動し、監視対象の PID が変わる。
+            env = os.environ.copy()
+            if env.pop("__COMPAT_LAYER", None) is not None:
+                _record("compat_layer_removed")
             process = await asyncio.create_subprocess_exec(
                 str(executable),
                 *args,
@@ -109,6 +114,7 @@ async def _launch(executable: Path, args: list[str]):
                 "--disable-background-networking",
                 "about:blank",
                 # Ctrl+C はホスト側で停止要求に変換し、末尾の回収後に Edge を閉じる。
+                env=env,
                 creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
