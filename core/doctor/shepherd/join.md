@@ -43,6 +43,8 @@
   `edge_cdp`（stage=listen）の phase は launch（専用起動）、connect（制御接続）、
   storage（状態復元）、controlled（操作可能）、attach（子接続）、receive / reply
   （音声受理と応答）、disconnect（接続断）、close / cleanup（終了・一時領域削除）。
+  起動前の compat_layer_removed は、Edge の再起動を防ぐため会議用プロセスの環境から
+  Windows の互換設定（__COMPAT_LAYER）を除いた記録。設定値は保存しない。
   失敗時は error_type と直前の進捗、録音不完全の記録を照合する。
   flush_failed の NoFrame は退出前に文書が消失し、末尾の回収を確認できなかったことを示す。
   開始前の欠落は `cdp_unavailable`（配布版の制御機能）、

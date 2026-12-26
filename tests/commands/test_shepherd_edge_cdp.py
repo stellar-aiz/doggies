@@ -190,3 +190,45 @@ async def test_edge_stays_connected_after_startup(executable):
     async with edge.edge_context(executable, _ARGS, None, None) as (_, page):
         await asyncio.sleep(30)
         assert await page.evaluate("() => document.readyState") == "complete"
+
+
+async def test_compat_layer_removed_only_for_edge(monkeypatch, tmp_path):
+    monkeypatch.setenv("__COMPAT_LAYER", "Installer")
+    monkeypatch.setenv("SHEPHERD_TEST_ENV", "保持")
+    launch = AsyncMock(side_effect=FileNotFoundError)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as log:
+        with pytest.raises(FileNotFoundError):
+            async with edge.edge_context(tmp_path / "missing", [], None, None):
+                pytest.fail("起動失敗を見逃しました")
+        env = launch.call_args.kwargs.get("env", os.environ)
+        assert env.get("__COMPAT_LAYER") is None
+        assert env["SHEPHERD_TEST_ENV"] == "保持"
+        assert os.environ["__COMPAT_LAYER"] == "Installer"
+        events = log.events_path.read_text(encoding="utf-8")
+        assert "compat_layer_removed" in events and "Installer" not in events
+
+
+@pytest.mark.parametrize("layer", ["DetectorsAppHealth", "Installer"])
+async def test_compat_layer_edge_lifecycle(executable, monkeypatch, layer):
+    with monkeypatch.context() as patch:
+        patch.setenv("__COMPAT_LAYER", layer)
+        async with edge.edge_context(executable, _ARGS, None, None) as (context, page):
+            args = (await context.client.send.Browser.getBrowserCommandLine())["arguments"]
+            (profile,) = [Path(arg.split("=", 1)[1]) for arg in args if arg.startswith("--user-data-dir=")]
+            assert await page.evaluate("() => document.readyState") == "complete"
+            assert os.environ["__COMPAT_LAYER"] == layer
+    assert not profile.exists()
+    if os.name == "nt":
+        # 付け替わった PID も検出する。ほかのブラウザの引数は出力しない。
+        probe = await asyncio.create_subprocess_exec(
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop'; "
+            "$edges=Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\"; "
+            "if ($edges | Where-Object { $_.CommandLine -like ('*'+$env:TEST_PROFILE+'*') }) { exit 1 }",
+            env={**os.environ, "TEST_PROFILE": profile.name},
+        )
+        assert await asyncio.wait_for(probe.wait(), 20) == 0
