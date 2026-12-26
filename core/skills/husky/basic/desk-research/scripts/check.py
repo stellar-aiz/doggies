@@ -235,9 +235,18 @@ def iter_events(path):
         return
 
 
+def events_path(run):
+    """run の記録。会話が終わるまでは案件に無いので、host から渡された端末内の置き場から探す。"""
+    placed = run / "events.jsonl"
+    spool = os.environ.get(spec.RUNLOG_SPOOL_ENV)
+    if placed.exists() or not spool:
+        return placed
+    return next(Path(spool).glob(f"*/husky+{run.name}.jsonl"), placed)
+
+
 def run_chat_key(run):
     """chat_opened の行まで読んで会話の鍵を返す（他の会話の run を全部 parse しない）。"""
-    for rec in iter_events(run / "events.jsonl"):
+    for rec in iter_events(events_path(run)):
         if rec.get("event") == spec.CHAT_OPENED_EVENT:
             key = rec["payload"].get("chat_key")
             return key if isinstance(key, str) else None
@@ -279,7 +288,7 @@ def collect_runlog(runs, chat_key):
             continue
         matched.append(run)
         pending = {}
-        for rec in iter_events(run / "events.jsonl"):
+        for rec in iter_events(events_path(run)):
             p, ev = rec["payload"], rec.get("event")
             if ev == "tool_use" and isinstance(p.get("input"), dict):
                 if p.get("tool") == "WebFetch" and p.get("tool_use_id") and isinstance(p["input"].get("url"), str):

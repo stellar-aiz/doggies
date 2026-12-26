@@ -177,7 +177,7 @@ from doggies.commands.doberman.patrol import INDEX_DIAGNOSTICS
 from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
-from doggies.services.runlog import RunLog
+from doggies.services.runlog import RunLog, events_file
 
 # 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
 # 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
@@ -389,8 +389,6 @@ _VOCABULARY["chat_titled"] = (("turn_key", "source"), (), (), False)
 _VOCABULARY["wire_closed"] = (("last_event", "kind"), ("errno",), (), False)
 # 長命トークン未設定の予告（#3107）。文言は wire にあり、ここは何の予告か（key）だけを写す。
 _VOCABULARY["preflight_warning"] = (("key",), (), (), False)
-# リンクかどうかを調べられず、リンクとして扱った（#3302）。共有の paths が書くので Doberman の run にも出る。
-_VOCABULARY["link_check_failed"] = (("error",), ("errno", "winerror"), ("path",), False)
 _VOCABULARY["context_compacted"] = (("trigger",), ("pre_tokens", "post_tokens", "duration_ms"), (), False)
 _VOCABULARY["context_usage"] = ((), ("total_tokens", "max_tokens", "percentage", "auto_compact_threshold"), (), False)
 # provider の再試行の知らせ（#3103）。共通の backend が書くので Doberman の run にも出る。
@@ -641,14 +639,15 @@ _VOCABULARY["wire_line_unparsed"] = ((), ("length",), (), True)
 _VOCABULARY["wire_line_too_long"] = ((), (), (), True)
 
 
-def _read_log(project: Path, path: Path) -> str:
+def _read_log(project: Path, path: Path, source: Path | None = None) -> str:
     if not path.resolve().is_relative_to(project.resolve()):
         raise ValueError("log_outside_project")
-    return path.read_text(encoding="utf-8")
+    return (source or path).read_text(encoding="utf-8")
 
 
 def _read_events(project: Path, run: Path) -> list[dict]:
-    records = [json.loads(line) for line in _read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    text = _read_log(project, run / "events.jsonl", events_file(run))  # 配置前なら端末内の作業分（Issue #540）
+    records = [json.loads(line) for line in text.splitlines() if line.strip()]
     if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
         raise ValueError("doberman_log_invalid_record")
     return records
@@ -970,7 +969,7 @@ def _log_error(exc: Exception) -> str:
 
 def _load_events(project: Path, run: Path) -> tuple[list[dict] | None, str | None]:
     """``events.jsonl`` の記録。無ければ ``(None, None)``、読めなければ ``(None, 理由の名前)``。"""
-    if not (run / "events.jsonl").exists():
+    if not events_file(run).exists():
         return None, None
     try:
         return _read_events(project, run), None

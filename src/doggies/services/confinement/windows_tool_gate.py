@@ -26,6 +26,7 @@ from doggies.services import confinement
 from doggies.services.confinement import child_stderr
 from doggies.services.llm import auth_relay
 from doggies.services.runlog import merge_handoffs, record_or_handoff
+from doggies.services.runlog_recovery import close_session, open_session
 
 log = logging.getLogger(__name__)
 
@@ -313,13 +314,17 @@ def run(
         ephemeral = True
     relay = None
     try:
-        cmd, env, relay = _prepare(argv, project, session_tmp, backend_name=backend_name, tool_roots=tool_roots)
+        session = open_session(project, session_tmp)
+        cmd, env, relay = _prepare(
+            argv, project, session_tmp, session, backend_name=backend_name, tool_roots=tool_roots
+        )
         log.info("windows-tool-gate: launching unsandboxed confined process for project=%s", project)
         # stderr は tee して親の RunLog に残す（#2078）。stdout は --json wire なので触らない。
         return child_stderr.run_with_stderr_tee(cmd, cwd=project, env=env)
     finally:
         if relay is not None:
             relay.close()
+        close_session(project, session_tmp)
         # 安定 dir（会話継続）は次ターンのため残す。単発 dir だけ #1552 の寿命規律で捨てる。
         if ephemeral:
             _remove_session_tmp(session_tmp)
@@ -329,11 +334,13 @@ def _prepare(
     argv: list[str],
     project: Path,
     session_tmp: Path,
+    session: dict[str, str],
     *,
     backend_name: str,
     tool_roots: tuple[Path, ...],
 ) -> tuple[list[str], dict[str, str], auth_relay.CredentialRelay | None]:
     """子プロセスの (cmd, env, relay) を組む。``run``（one-shot）と ``launch``（persistent）で共有する。
+    ``session`` は ``open_session`` が返した、子の RunLog の置き場と回収の記録。
 
     共通の _child_env を使う（config-home リダイレクト・TEMP/TMP・Windows system/profile env の
     補完・PASSTHROUGH_ENV allowlist・IN_CONTAINER_ENV sentinel）。ここで足すのは skills の
@@ -352,7 +359,9 @@ def _prepare(
     skills = _bridge_child_skills(config_home, backend_name)
     # 子をどの実行ファイルで起動したか（#3244）と、skills をどう届けたか（#382）。
     # host に RunLog が無ければ子の RunLog が書き写す（#3144）。
+    env |= session
     env |= merge_handoffs(
+        session,
         record_or_handoff("confined_entrypoint", enforcement=ENFORCEMENT_NAME, source=source, path=entrypoint[0]),
         record_or_handoff("child_skills_bridged", backend=backend_name, **skills),
     )
@@ -382,11 +391,13 @@ class ToolGateWorker:
         *,
         name: str,
         proc: "asyncio.subprocess.Process",
+        project: Path,
         session_tmp: Path,
         session_dir: Path | None,
         relay: auth_relay.CredentialRelay | None = None,
     ) -> None:
         self._name = name
+        self._project = project
         self._proc = proc
         self._session_tmp = session_tmp
         self._session_dir = session_dir
@@ -418,6 +429,7 @@ class ToolGateWorker:
             if self._relay is not None:
                 await asyncio.to_thread(self._relay.close)
                 self._relay = None
+            await asyncio.to_thread(close_session, self._project, self._session_tmp)
             _remove_session_tmp(self._session_tmp)
 
 
@@ -446,7 +458,10 @@ async def launch(
     session_tmp = Path(tempfile.mkdtemp(prefix="doggies-toolgate-"))
     relay = None
     try:
-        cmd, env, relay = _prepare(argv, project, session_tmp, backend_name=backend_name, tool_roots=tool_roots)
+        session = await asyncio.to_thread(open_session, project, session_tmp)
+        cmd, env, relay = _prepare(
+            argv, project, session_tmp, session, backend_name=backend_name, tool_roots=tool_roots
+        )
         log.info("windows-tool-gate: launching persistent worker for project=%s", project)
         # NOTE: stderr は継承のまま。#2078（confined 子の stderr を親の RunLog へ tee）は
         # one-shot ``run`` のみが対象で、launch は意思決定 #4 で別 Issue へ送っている
@@ -455,11 +470,13 @@ async def launch(
     except BaseException:
         if relay is not None:
             await asyncio.to_thread(relay.close)
+        await asyncio.to_thread(close_session, project, session_tmp)
         _remove_session_tmp(session_tmp)
         raise
     return ToolGateWorker(
         name=name,
         proc=proc,
+        project=project,
         session_tmp=session_tmp,
         session_dir=Path(session_dir) if session_dir is not None else None,
         relay=relay,

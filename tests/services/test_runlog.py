@@ -440,8 +440,9 @@ def test_planted_symlinks_in_the_run_dir_are_not_followed(tmp_path: Path) -> Non
     log._claim_dir()
     (log.dir / "events.jsonl").symlink_to(secret)
     (log.dir / "summary.json.tmp").symlink_to(secret)
-    with pytest.warns(UserWarning, match="event_sync write failed"):
-        log.event_sync("hello", stage="t")
+    log.event_sync("hello", stage="t")
+    with pytest.warns(UserWarning, match="placement failed"):
+        log.publish_events()
     log.write_summary(status="running")
     assert secret.read_text(encoding="utf-8") == "keep"
     assert not (log.dir / "summary.json.tmp").exists()
@@ -456,8 +457,9 @@ def test_planted_fifo_does_not_block_the_host(tmp_path: Path) -> None:
     log = RunLog(cwd=project, dog="tool", run_kind="x")
     log._claim_dir()
     os.mkfifo(log.dir / "events.jsonl")
-    with pytest.warns(UserWarning, match="event_sync write failed"):
-        log.event_sync("hello", stage="t")
+    log.event_sync("hello", stage="t")
+    with pytest.warns(UserWarning, match="placement failed"):
+        log.publish_events()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlink は POSIX の検査")
@@ -506,8 +508,9 @@ def test_planted_hardlink_is_not_written(tmp_path: Path) -> None:
     log = RunLog(cwd=project, dog="tool", run_kind="x")
     log._claim_dir()
     os.link(secret, log.dir / "events.jsonl")
+    log.event_sync("hello", stage="t")
     with pytest.warns(UserWarning, match="nlink"):
-        log.event_sync("hello", stage="t")
+        log.publish_events()
     assert secret.read_text(encoding="utf-8") == "keep"
 
 

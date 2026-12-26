@@ -13,7 +13,8 @@ would otherwise form a cycle around :func:`resolve_repo_root`.
     の clone か ``--link`` のリンク〈POSIX は symlink、Windows はジャンクション〉。:func:`plugins_dir`）、
     ``connectors/<name>/``（#2495。:func:`connectors_dir`）、``connector-data/<name>/``（connector が自分で持つ
     資格情報などの置き場。#3506。:func:`connector_data_dir`）、``models/``（音声認識モデルのファイル。
-    :func:`models_dir`。#68 で旧 ``~/.local/share/whisper-cpp/models`` から移した）。
+    :func:`models_dir`。#68 で旧 ``~/.local/share/whisper-cpp/models`` から移した）、``runlogs/``（まだ案件へ
+    配置していない実行ログ。:func:`runlogs_dir`）。
   - 檻へ渡す物: ``injections/{dog}/<部品名>/skills/<leaf>/``（その犬の檻へ ro で注入する skill。
     Claude Code の ``--plugin-dir`` の形のまま。:func:`injections_dir`）、``repos/``（承認した bind だけ rw。
     :func:`managed_repos_dir`）、``office/``（verb が申告した分だけ）。
@@ -56,6 +57,11 @@ def connectors_dir(home: Path | None = None) -> Path:
 def models_dir(home: Path | None = None) -> Path:
     """音声認識モデルのファイルの置き場 ``~/.doggies/models``（host だけ。どの檻にも開けない。#68）。"""
     return doggies_home(home) / "models"
+
+
+def runlogs_dir(home: Path | None = None) -> Path:
+    """案件へ配置する前の実行ログの置き場 ``~/.doggies/runlogs``（host だけ。どの檻にも開けない。Issue #540）。"""
+    return doggies_home(home) / "runlogs"
 
 
 def connector_data_dir(name: str, home: Path | None = None) -> Path:

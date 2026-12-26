@@ -21,7 +21,7 @@ from doggies.commands.husky.event_handlers import codex_auth_method
 from doggies.commands.husky.stages import HUSKY_CHAT
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_RESUME_STATE_MISSING
 from doggies.services.llm.runlog_bridge import COMPACTION_NUMBERS
-from doggies.services.runlog import RunLog
+from doggies.services.runlog import RunLog, events_file
 
 _PDF_RUN = re.compile(r"(\d{8}-\d{6})-markdown-to-pdf(?:-(\d+))?\Z")
 _CONSULTING_RUN = re.compile(r"(\d{8}-\d{6})-consulting-slides(?:-(\d+))?\Z")
@@ -67,14 +67,15 @@ _DIAGNOSTIC_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
 _FAILURE_REASON = re.compile(r"[a-z]+(?:_[a-z]+)+\Z")
 
 
-def read_log(project: Path, path: Path) -> str:
+def read_log(project: Path, path: Path, source: Path | None = None) -> str:
     if not path.resolve().is_relative_to(project.resolve()):
         raise ValueError("log_outside_project")
-    return path.read_text(encoding="utf-8")
+    return (source or path).read_text(encoding="utf-8")
 
 
 def read_events(project: Path, run: Path) -> list[dict]:
-    records = [json.loads(line) for line in read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    text = read_log(project, run / "events.jsonl", events_file(run))  # 配置前なら端末内の作業分（Issue #540）
+    records = [json.loads(line) for line in text.splitlines() if line.strip()]
     if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
         raise ValueError("husky_log_invalid_record")
     return records

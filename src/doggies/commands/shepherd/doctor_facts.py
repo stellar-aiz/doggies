@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from doggies.paths import LOGS_DIR
+from doggies.services.runlog import events_file
 
 #: 会議後の処理の run とみなす event（どれか 1 つでもあれば集計の対象）。
 _POST_MEETING_EVENTS = frozenset(
@@ -108,7 +109,7 @@ def _read_run(run_dir: Path) -> RunFacts:
         pass
     events: list[dict[str, Any]] = []
     try:
-        with (run_dir / "events.jsonl").open(encoding="utf-8", errors="replace") as stream:
+        with events_file(run_dir).open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
                 try:
                     record = json.loads(line)
@@ -620,7 +621,7 @@ def _unfinished_cause(project: Path, run_id: object) -> str:
     if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
         return "どの run で始めたか分からない"
     run_dir = project / LOGS_DIR / "shepherd" / run_id
-    if not (run_dir / "events.jsonl").is_file():
+    if not events_file(run_dir).is_file():
         return "始めた run の記録が無い"
     if _read_run(run_dir).named("post_meeting_aborted"):
         return "始めた run は利用者の中断で終わった（その手段で固まっていた可能性）"
@@ -690,7 +691,7 @@ def minutes_child(project: Path, run: RunFacts) -> RunFacts | None:
     if not isinstance(child_run_id, str) or not _CHILD_RUN_ID.fullmatch(child_run_id):
         return None
     run_dir = project / LOGS_DIR / "shepherd" / child_run_id
-    return _read_run(run_dir) if (run_dir / "events.jsonl").is_file() else None
+    return _read_run(run_dir) if events_file(run_dir).is_file() else None
 
 
 def parent_lines(run: RunFacts, applog: dict[str, Any] | None) -> list[str]:

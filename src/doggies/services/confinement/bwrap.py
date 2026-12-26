@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from doggies.services.confinement import child_stderr
+from doggies.services.runlog_recovery import close_session, open_session
 
 import click
 
@@ -550,8 +551,10 @@ def run_bwrap(
         )
         log.info("bwrap: %s", " ".join(cmd))
         # stderr は tee して親の RunLog に残す（#2078）。stdout は --json wire なので触らない。
-        return child_stderr.run_with_stderr_tee(cmd, cwd=project, env=_confined_env(session_tmp, backend_name))
+        env = _confined_env(session_tmp, backend_name) | open_session(project, session_tmp)
+        return child_stderr.run_with_stderr_tee(cmd, cwd=project, env=env)
     finally:
+        close_session(project, Path(session_tmp_dir))
         if not keep_session_tmp:
             shutil.rmtree(session_tmp_dir, ignore_errors=True)
 
@@ -567,8 +570,9 @@ class BwrapWorker:
     無いため、新規の stop-sentinel は不要（worker 側の変更ゼロで載る）。
     """
 
-    def __init__(self, *, name: str, proc: asyncio.subprocess.Process, session_tmp_dir: str) -> None:
+    def __init__(self, *, name: str, proc: asyncio.subprocess.Process, project: Path, session_tmp_dir: str) -> None:
         self._name = name
+        self._project = project
         self._proc = proc
         self._session_tmp_dir = session_tmp_dir
 
@@ -591,6 +595,7 @@ class BwrapWorker:
         try:
             return await self._proc.wait()
         finally:
+            await asyncio.to_thread(close_session, self._project, Path(self._session_tmp_dir))
             shutil.rmtree(self._session_tmp_dir, ignore_errors=True)
 
 
@@ -627,13 +632,13 @@ async def launch_bwrap(
         # NOTE: stderr は継承のまま。#2078（confined 子の stderr を親の RunLog へ tee）は
         # one-shot ``run`` のみが対象で、launch は意思決定 #4 で別 Issue へ送っている
         # （worker の寿命と RunLog の寿命が一致しない）。同じ穴がここに残っている。
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=str(project), env=_confined_env(session_tmp, backend_name)
-        )
+        env = _confined_env(session_tmp, backend_name) | await asyncio.to_thread(open_session, project, session_tmp)
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(project), env=env)
     except BaseException:
+        await asyncio.to_thread(close_session, project, Path(session_tmp_dir))
         shutil.rmtree(session_tmp_dir, ignore_errors=True)
         raise
-    return BwrapWorker(name=name, proc=proc, session_tmp_dir=session_tmp_dir)
+    return BwrapWorker(name=name, proc=proc, project=project, session_tmp_dir=session_tmp_dir)
 
 
 def enforcement() -> confinement.Enforcement:

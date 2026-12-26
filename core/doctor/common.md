@@ -9,7 +9,7 @@
 - [desktop のファイル表示・PDF 無害化・pdf_sanitize](shared/desktop-file-viewer.md)
 - [desktop の返答文の Web リンク・[web-link] failed](shared/desktop-web-link.md)
 - [desktop の会話イベント・turn_completed / turn_rejected](shared/desktop-chat.md)
-- [ログの構造・tool run・backend_failure / turn_process_error / system_prompt_file](shared/run-errors.md)
+- [ログの構造・tool run・backend_failure / turn_process_error / system_prompt_file・events.jsonl が無い run / runlog_events_recovered / runlog_spool_unavailable](shared/run-errors.md)
 - [backend・認証の解決・llm_backend_resolved / claude_auth_relay / codex_auth_preflight](shared/backend.md)
 - [設定・保存形式・schema_version / org_name_set](shared/settings.md)
 - [版・plugin・道具・bind・env_snapshot / tool_refused](shared/build.md)

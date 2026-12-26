@@ -370,6 +370,11 @@ VOCABULARY["history_rebuild_refused"] = (("chat_key", "reason"), (), (), True)
 # （Issue #387）。消失が判明した依頼は履歴に書かない（not_sent）。開き直しても自動では作り直さない。
 VOCABULARY["chat_fork_required"] = (("chat_key", "turn_key", "fork_reason"), (), (), False)
 VOCABULARY["history_prepared"] = (("turn_key",), ("turn_count", "input_bytes", "limit_bytes"), (), False)
+# リンクかどうかを調べられず、リンクとして扱った（#3302）。共有の paths が書くので Doberman の run にも出る。
+VOCABULARY["link_check_failed"] = (("error",), ("errno", "winerror"), ("path",), False)
+# 端末内に置いた記録の回収と、置き場を使えなかったこと（Issue #540）。共有の RunLog が書く。読み方は共有の手引き。
+VOCABULARY["runlog_spool_unavailable"] = (("reason",), ("errno", "winerror"), (), False)
+VOCABULARY["runlog_events_recovered"] = ((), ("recovered_count", "kept_count", "kept_bytes"), (), False)
 #: 整理ルールの置き場と、会話で読んだ資料は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
 RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     event: ("", ("path",))

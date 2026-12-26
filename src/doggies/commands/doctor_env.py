@@ -398,6 +398,7 @@ def _probe_recent_pack() -> dict[str, Any]:
     いずれもクラッシュせず ``checked: False`` / ``ok: None`` を返す。語彙は ``core/doctor/shared/deps-pack.md``。
     """
     from doggies.paths import LOGS_DIR
+    from doggies.services.runlog import events_file
 
     logs_dir = Path.home() / LOGS_DIR / _PACK_LOGS
     runs = (
@@ -421,7 +422,7 @@ def _probe_recent_pack() -> dict[str, Any]:
     result: dict[str, Any] = {"checked": True, "run_id": run.name, "ok": None, "logs_dir": str(logs_dir)}
     try:
         summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-        events = _read_events(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
+        events = _read_events(events) if (events := events_file(run)).is_file() else []
     except (OSError, json.JSONDecodeError) as exc:
         return {**result, "error": f"{type(exc).__name__}: {exc}"}
     started = next((e.get("payload") or {} for e in events if e.get("event") == "setup_pack_started"), {})

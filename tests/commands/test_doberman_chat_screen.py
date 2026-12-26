@@ -74,7 +74,7 @@ async def until(predicate):
 
 
 def events(log):
-    return [json.loads(line) for line in (log.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    return [json.loads(line) for line in log.events_path.read_text(encoding="utf-8").splitlines()]
 
 
 def inputs(root: Path) -> list[dict]:

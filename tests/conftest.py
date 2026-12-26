@@ -11,6 +11,7 @@ import pytest
 
 from doggies.commands import chat_shutdown, session_lock
 from doggies.services.llm import auth
+from doggies.services.runlog_spool import SPOOL_ENV
 from tests.sized_file_fixtures import make_sized_file
 
 
@@ -58,6 +59,12 @@ def conversation_exits(monkeypatch: pytest.MonkeyPatch) -> list[None]:
 #: patch を重ねても素の実装を掴めるように、import 時点の参照を保持する（``isolate_claude_keychain``
 #: が module 属性を差し替えるので、後から ``auth._read_keychain_token`` を引くと stub を掴む）。
 _REAL_KEYCHAIN_READER = auth._read_keychain_token
+
+
+@pytest.fixture(autouse=True)
+def confined_runlog_spool(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
+    """檻の子を演じるテストに、本番の host と同じく RunLog の作業分の置き場を渡す（Issue #540）。"""
+    monkeypatch.setenv(SPOOL_ENV, str(tmp_path_factory.getbasetemp() / "runlog-spool"))
 
 
 @pytest.fixture(autouse=True)

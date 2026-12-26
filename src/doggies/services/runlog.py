@@ -4,7 +4,9 @@ Each command execution (husky chat / shepherd listen / ...)
 owns one ``RunLog`` directory under
 ``.doggies/logs/{dog}/{YYYYMMDD-HHmmss}-{run_kind}/`` containing:
 
-  - ``events.jsonl``    — time-ordered structured events (1 JSON per line)
+  - ``events.jsonl``    — time-ordered structured events (1 JSON per line).
+                           Written to a local spool while the run is active and
+                           placed here once at the end (``runlog_spool``)
   - ``summary.json``    — start/end timestamps, final status, the ``build``
                            identity of the code that ran (#2238), and whatever
                            dog-specific aggregates the caller passes in
@@ -45,6 +47,7 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterator
@@ -57,6 +60,7 @@ from typing import Any
 
 from doggies import paths
 from doggies.paths import LOGS_DIR
+from doggies.services import runlog_spool
 from doggies.services.build_identity import probe_build
 
 #: symlink を辿らず・FIFO で待たずに開く flag（無い OS では 0）。
@@ -308,12 +312,30 @@ class RunLog:
     # Windows: 途中の dir と run の dir の handle（CRT fd）。持っている間は差し替えられない。
     _dir_handles: list[int] = field(default_factory=list, init=False, repr=False)
     _claimed: bool = field(default=False, init=False, repr=False)
+    # 書き込み中の ``events.jsonl``（端末内の作業分。Issue #540）。``None`` は、まだ書いていないか、案件へ直接書く run。
+    _spool: Path | None = field(default=None, init=False, repr=False)
+    _spool_fd: int | None = field(default=None, init=False, repr=False)
+    # 最初のイベントで決め、run の途中で書き先を変えない（前半と後半が別のファイルに分かれないように）。
+    _events_started: bool = field(default=False, init=False, repr=False)
+    # 別スレッド（会議後処理の中断）の書き込みと、配置を重ねない。
+    _events_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     # リンクかどうかを調べられなかったパス（表示の綴り）と回数（#3302）。event は同じパスにつき 1 回だけ書く。
     _link_check_failures: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         _check_name("dog", self.dog)
         _check_name("run_kind", self.run_kind)
+
+    @classmethod
+    def existing(cls, project: Path, dog: str, run_id: str) -> RunLog:
+        """既にある run を指す。その run の dir が消えていても、新しくは作らない。"""
+        try:
+            stamp, run_kind = datetime.strptime(run_id[:15], "%Y%m%d-%H%M%S"), run_id[16:]
+            run = cls(cwd=project, dog=dog, run_kind=run_kind, started_at=stamp)
+        except ValueError as exc:
+            raise OSError(f"run の名前が不正です: {dog}/{run_id}") from exc
+        run._claimed = True
+        return run
 
     @property
     def run_id(self) -> str:
@@ -328,6 +350,11 @@ class RunLog:
 
     @property
     def events_path(self) -> Path:
+        """いま記録がある場所。書いている間は端末内の作業分、配置した後は案件の ``events.jsonl``（Issue #540）。"""
+        return self._spool or self._placed_events_path
+
+    @property
+    def _placed_events_path(self) -> Path:
         return self.dir / "events.jsonl"
 
     @property
@@ -413,12 +440,113 @@ class RunLog:
 
     def _write_event_line(self, record: dict[str, Any]) -> None:
         self.ensure_dir()
-        fd = self._open_regular(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            if self.disk_event_filter is not None:
-                record = self.disk_event_filter(record)
-            f.write(json.dumps(record, ensure_ascii=False))
-            f.write("\n")
+        if self.disk_event_filter is not None:
+            record = self.disk_event_filter(record)
+        with self._events_lock:
+            if not self._events_started:
+                self._events_started = True
+                self._open_spool()
+            line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+            if self._spool_fd is not None:
+                runlog_spool.write_all(self._spool_fd, line)
+                return
+            # 配置に失敗した後の行は、配置できなかった作業分の続きに足す。それ以外は案件のファイルへ直接。
+            if self._spool is not None:
+                fd = runlog_spool.open_locked(self._spool)
+            else:
+                fd = self._open_regular(self._placed_events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+            try:
+                runlog_spool.write_all(fd, line)
+            finally:
+                os.close(fd)
+
+    def _open_spool(self) -> None:
+        """この run の作業分を端末内に作る。作れなければ案件へ直接書き、理由を残す（記録を失わない方を優先する）。"""
+        if self._refused is not None or not (self._dir_fd is not None or self._dir_handles or self.dir.is_dir()):
+            return  # run の dir を確保できていない。案件へ書く経路が従来どおり理由つきで失敗する
+        directory = runlog_spool.writer_dir(self.cwd)
+        if directory is None:
+            self.event_sync("runlog_spool_unavailable", level="warning", reason="session_tmp_not_given")
+            return
+        spool = directory / runlog_spool.entry_name(self.dog, self.run_id)
+        try:
+            self._spool_fd = runlog_spool.open_locked(spool, create=True)
+        except OSError as exc:
+            self.event_sync(
+                "runlog_spool_unavailable",
+                level="warning",
+                reason=type(exc).__name__,
+                errno=exc.errno,
+                winerror=getattr(exc, "winerror", None),
+            )
+            return
+        self._spool = spool
+
+    def publish_events(self) -> None:
+        """端末内の作業分を案件の ``events.jsonl`` として配置する（Issue #540）。``with`` を抜けずに終わる呼び手も使う。
+
+        配置できなければ作業分を残す。次に同じ案件の RunLog を開いたときに
+        :func:`runlog_recovery.recover_events` がやり直す。
+        """
+        with self._events_lock:
+            fd, spool = self._spool_fd, self._spool
+            if fd is None or spool is None:
+                return
+            self._spool_fd = None
+            failure: OSError | None = None
+            size = os.fstat(fd).st_size
+            try:
+                self._place_events(fd)
+            except OSError as exc:
+                failure = exc
+            finally:
+                os.close(fd)
+            if failure is None:
+                self._spool = None
+                runlog_spool.discard(spool)
+                return
+            warnings.warn(f"RunLog events placement failed: {failure}", stacklevel=2)
+            self.write_summary(
+                events_unplaced={"reason": runlog_spool.unplaced_reason(failure), "errno": failure.errno, "bytes": size}
+            )
+
+    def _place_events(self, spool_fd: int) -> None:
+        """``spool_fd`` の中身を ``events.jsonl`` として置き、読み直して確かめる。別の内容があれば変えずに上げる。"""
+        if self._holds(spool_fd):
+            return
+        tmp = self._placed_events_path.with_suffix(".jsonl.tmp")
+        self._unlink(tmp)
+        fd = self._open_regular(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            runlog_spool.copy(spool_fd, fd)
+        finally:
+            os.close(fd)
+        self._replace_retrying(tmp, self._placed_events_path)
+        if not self._holds(spool_fd):
+            raise runlog_spool.EventsMismatch("配置した events.jsonl を確かめられません")
+
+    def _holds(self, spool_fd: int) -> bool:
+        """案件の ``events.jsonl`` が作業分を含むか。無いか空なら ``False``、別の内容なら ``EventsMismatch``。"""
+        try:
+            fd = self._open_events_to_read()
+        except FileNotFoundError:
+            return False
+        try:
+            if os.fstat(fd).st_size == 0:
+                return False
+            if not runlog_spool.starts_with(fd, spool_fd):
+                raise runlog_spool.EventsMismatch("events.jsonl に別の内容があります")
+            return True
+        finally:
+            os.close(fd)
+
+    def _open_events_to_read(self) -> int:
+        if not _WINDOWS:
+            return self._open_regular(self._placed_events_path, os.O_RDONLY)
+        with self._pinned_windows():
+            if paths.is_link(self._placed_events_path):
+                raise OSError(f"{self._placed_events_path.name} はリンクです")
+            return os.open(self._placed_events_path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
 
     def _notify_observer(self, record: dict[str, Any]) -> None:
         if self.observer is None:
@@ -565,7 +693,15 @@ class RunLog:
         self._cv_token = _current.set(self)
         self.write_summary(status="running", build=_build_identity())
         self._replay_handoff()
+        from doggies.services import runlog_recovery  # runlog_recovery が本 module を import するので遅延する
+
+        self.record_recovery(runlog_recovery.recover_events(self.cwd))
         return self
+
+    def record_recovery(self, recovery: dict[str, Any]) -> None:
+        if recovery:
+            level = "warning" if recovery["kept"] else "info"
+            self.event_sync("runlog_events_recovered", level=level, **recovery)
 
     def _replay_handoff(self) -> None:
         """``record_or_handoff`` が host から渡した記録を、この run の ``events.jsonl`` に書き写す（#3144）。
@@ -856,4 +992,17 @@ class RunLog:
             if self._cv_token is not None:
                 _current.reset(self._cv_token)
                 self._cv_token = None
+            self.publish_events()
             self._release_dir()
+
+
+def events_file(run_dir: Path) -> Path:
+    """``run_dir`` の記録を読む場所。案件に配置済みならそれを、まだなら端末内の作業分を返す（Issue #540）。
+
+    どちらも無ければ案件の ``events.jsonl``（読み手は従来どおり「無い」と扱う）。
+    """
+    placed = run_dir / "events.jsonl"
+    if os.path.lexists(placed):
+        return placed
+    dog_dir = run_dir.parent
+    return runlog_spool.find(dog_dir.parents[len(LOGS_DIR.parts)], dog_dir.name, run_dir.name) or placed

@@ -124,7 +124,7 @@ def inputs(root):
 
 
 def events(log):
-    return [json.loads(line) for line in (log.dir / "events.jsonl").read_text().splitlines()]
+    return [json.loads(line) for line in log.events_path.read_text().splitlines()]
 
 
 class TestChatRemoved:

@@ -109,6 +109,7 @@ async def test_worker_exit_stops_relay_before_removing_config(config):
         name="dummy",
         proc=Mock(wait=AsyncMock(return_value=0)),
         profile_path=str(profile),
+        project=config.parent,
         session_tmp=config,
         relay=relay,
     )

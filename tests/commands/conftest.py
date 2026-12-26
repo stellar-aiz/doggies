@@ -13,6 +13,7 @@ import pytest
 
 from doggies.domain.common.ports import TurnResult
 from doggies.services.confinement import CONFINEMENT_ENV, IN_CONTAINER_ENV
+from doggies.services.runlog import events_file
 
 
 @contextmanager
@@ -44,11 +45,9 @@ def cp932_console():
 
 
 def read_runlog_events(runlog_dir: Path) -> list[dict]:
-    """RunLog の ``events.jsonl`` を 1 行 1 dict で読む（``tests/services/test_runlog.py`` と同形）。"""
+    """RunLog の ``events.jsonl`` を、run の途中でも 1 行 1 dict で読む（``tests/services/test_runlog.py`` と同形）。"""
     return [
-        json.loads(line)
-        for line in (runlog_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        json.loads(line) for line in events_file(runlog_dir).read_text(encoding="utf-8").splitlines() if line.strip()
     ]
 
 

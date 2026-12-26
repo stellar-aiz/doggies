@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_spool import SPOOL_ENV, entry_name
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "core" / "skills" / "husky" / "basic" / "desk-research"
 SCRIPTS = SKILL_DIR / "scripts"
@@ -361,6 +363,31 @@ def test_chat_is_inferred_from_running_run(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stdout
     assert result["chat_key"] == "sk-now"
     assert result["chat_key_source"] == "running_run"
+
+
+def test_running_chat_is_checked_before_its_events_are_placed(tmp_path: Path, monkeypatch) -> None:
+    """Issue #540 AC-5: 会話の途中は案件に events.jsonl が無いので、host が渡す端末内の置き場から照合する。"""
+    checker = load_script("check")
+    run = write_run(
+        tmp_path,
+        "20261021-100000-chat",
+        chat_key="k1",
+        fetched_ok=("https://example.com/a",),
+        searched=("市場 規模",),
+        status="running",
+    )
+    spool = tmp_path / "session" / "digest"
+    spool.mkdir(parents=True)
+    (run / "events.jsonl").rename(spool / entry_name("husky", run.name))
+    runs = checker.chat_runs(tmp_path)
+    assert checker.collect_runlog(runs, "k1") == ([], {}, set())
+    monkeypatch.setenv(SPEC.RUNLOG_SPOOL_ENV, str(spool.parent))
+    assert checker.pick_chat(runs, None) == ("k1", "running_run")
+    matched, fetched, searched = checker.collect_runlog(runs, "k1")
+    assert matched == [run]
+    assert list(fetched.values()) == ["https://example.com/a"]
+    assert searched == {"市場 規模"}
+    assert SPEC.RUNLOG_SPOOL_ENV == SPOOL_ENV
 
 
 def test_chat_key_from_host_env_wins(tmp_path: Path) -> None:

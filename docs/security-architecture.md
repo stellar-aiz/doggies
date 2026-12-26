@@ -74,7 +74,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 | 種類 | 置き場所 |
 |---|---|
 | 成果物（議事録・分析 md・PPTX 等） | プロジェクトディレクトリ配下（＝同期フォルダ内） |
-| 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/` |
+| 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/`。時系列の記録 `events.jsonl` だけは、実行中は同期フォルダの外（`~/.doggies/runlogs/`。隔離した子はセッション用一時ディレクトリ）に書き、終了時に一度だけここへ置いて手元の分を消す。強制終了した実行の分は、同じプロジェクトの次の実行まで手元に残る。`~/.doggies/runlogs/` はどの犬の隔離にも開けない（Issue #540） |
 | プロジェクト固有設定 | `{プロジェクト}/.doggies/settings.json` |
 | 利用者個人の設定・API キー | `~/.doggies/config/settings.json`（同期フォルダの外） |
 | Claude の長命トークン | OS のセキュアストレージ（macOS Keychain / Windows Credential Manager。service `doggies`） |

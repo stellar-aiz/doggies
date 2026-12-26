@@ -1,7 +1,7 @@
 ## 診断対象
 
 - `summary.json` — 開始/終了時刻・最終 `status`・集計値（`turn_count` / `total_cost_usd` 等）。費用を返さない provider の turn は `cost_unreported_turns` に数え、全 turn 不明なら `total_cost_usd` を出さない。混在時の金額は判明分のみ。
-- `events.jsonl` — 時系列イベント（1 行 1 JSON。`event` 名・`level`・`stage`・`payload`）
+- `events.jsonl` — 時系列イベント（1 行 1 JSON。`event` 名・`level`・`stage`・`payload`）。**実行中はここに無い**（Issue #540。下の「events.jsonl が無い run」）
 - `claude-debug.log` — LLM SDK の生ログ（認証エラー等を確かめる最終手段。大きいので末尾だけ見る）
 - `confined-stderr.log` — confined 子プロセスの生 stderr（檻の中で落ちた本当の理由。大きいので末尾だけ見る）
 
@@ -44,3 +44,14 @@
   それでも通らなかったときと、ほかのエラーのときに出る（`error_type`・`errno`・`winerror`・`attempts`）。
   この行がある run、または `summary.json.tmp` が残っている run は、**`summary.json` を信用しない**
   （`status` が `running` のままでも実行が続いているとは限らない）。最後の状態は `summary.json.tmp` を読む。
+
+## events.jsonl が無い run（Issue #540）
+
+同期クライアントが書きかけの版を複製しないよう、`events.jsonl` は実行中は端末内の作業分に書き、終了時に一度だけ run のフォルダへ置く。
+
+- 置き場: host の実行は `~/.doggies/runlogs/<案件の識別子>/<犬>+<run_id>.jsonl`、檻の子は session tmp の `doggies-runlogs/` の中。`doggies doctor husky` / `doberman` / `shepherd` の機械的な集計は、同じ端末なら作業分も読む。**別の端末で起きた実行の作業分は読めない**。
+- run のフォルダに `events.jsonl` が無く `summary.json` の `status` が `running` なら、実行中か、強制終了してまだ回収していないかのどちらか。同じ端末で同じ案件の犬を次に動かすと回収する。
+- `summary.json` の `events_unplaced`（`reason`・`errno`・`bytes`）は、終了時に配置できなかった記録。後から回収できてもこの欄は残るので、`events.jsonl` があれば回収済み。
+- `runlog_events_recovered`: 前の実行の作業分を回収した記録。`recovered`（`<犬>/<run_id>`）・`recovered_count`・`kept`（残した run の `run`・`reason`・`errno`・`bytes`・`path`）・`kept_count`・`kept_bytes`。一覧は 20 件まで。
+- `reason`: `existing_differs` は run のフォルダに別の内容の `events.jsonl` がある（どちらも変えていない。`path` の作業分と見比べる）、`run_dir_missing` は run のフォルダが消された（要らなければ `path` を消してよい）、`PermissionError` などの例外名は置き場の権限か同期クライアントの占有。
+- `runlog_spool_unavailable`（level `warning`。`reason`・`errno`・`winerror`）: 端末内の置き場を使えず、run のフォルダへ直接追記した。この run では `events 2.jsonl` のような複製が増えうる。`reason` が例外名なら `~/.doggies` の権限と空き容量を見る。`session_tmp_not_given` は、檻の子が置き場を渡されていない（host と子の版が違う）。

@@ -1221,7 +1221,13 @@ def test_seatbelt_worker_satisfies_confined_worker_protocol(tmp_path):
     prof_path = tmp_path / "p.sb"
     prof_path.write_text("(version 1)\n", encoding="utf-8")
     session_tmp = tmp_path / "session"
-    w = seatbelt.SeatbeltWorker(name="cn", proc=FakeAsyncProc(), profile_path=str(prof_path), session_tmp=session_tmp)  # type: ignore[arg-type]
+    w = seatbelt.SeatbeltWorker(
+        name="cn",
+        proc=FakeAsyncProc(),  # type: ignore[arg-type]
+        profile_path=str(prof_path),
+        project=tmp_path,
+        session_tmp=session_tmp,
+    )
     assert isinstance(w, confinement.ConfinedWorker)
 
 
@@ -1230,7 +1236,13 @@ async def test_seatbelt_worker_astop_sends_sigterm(tmp_path):
     prof_path.write_text("(version 1)\n", encoding="utf-8")
     session_tmp = tmp_path / "session"
     proc = FakeAsyncProc()
-    w = seatbelt.SeatbeltWorker(name="cn", proc=proc, profile_path=str(prof_path), session_tmp=session_tmp)  # type: ignore[arg-type]
+    w = seatbelt.SeatbeltWorker(
+        name="cn",
+        proc=proc,  # type: ignore[arg-type]
+        profile_path=str(prof_path),
+        project=tmp_path,
+        session_tmp=session_tmp,
+    )
     await w.astop()
     assert proc.terminated is True
     assert proc.killed is False
@@ -1241,7 +1253,13 @@ async def test_seatbelt_worker_kill_sends_sigkill(tmp_path):
     prof_path.write_text("(version 1)\n", encoding="utf-8")
     session_tmp = tmp_path / "session"
     proc = FakeAsyncProc()
-    w = seatbelt.SeatbeltWorker(name="cn", proc=proc, profile_path=str(prof_path), session_tmp=session_tmp)  # type: ignore[arg-type]
+    w = seatbelt.SeatbeltWorker(
+        name="cn",
+        proc=proc,  # type: ignore[arg-type]
+        profile_path=str(prof_path),
+        project=tmp_path,
+        session_tmp=session_tmp,
+    )
     await w.kill()
     assert proc.killed is True
 
@@ -1252,7 +1270,13 @@ async def test_seatbelt_worker_wait_removes_profile_temp_and_session_tmp(tmp_pat
     session_tmp = tmp_path / "session"
     session_tmp.mkdir()
     proc = FakeAsyncProc(rc=5)
-    w = seatbelt.SeatbeltWorker(name="cn", proc=proc, profile_path=str(prof_path), session_tmp=session_tmp)  # type: ignore[arg-type]
+    w = seatbelt.SeatbeltWorker(
+        name="cn",
+        proc=proc,  # type: ignore[arg-type]
+        profile_path=str(prof_path),
+        project=tmp_path,
+        session_tmp=session_tmp,
+    )
     (session_tmp / seatbelt.CLAUDE_CONFIG_DIRNAME).mkdir()  # 子が作った config home 相当
     rc = await w.wait()
     assert rc == 5

@@ -102,7 +102,7 @@ from doggies.services import shepherd_session_manifest
 from doggies.services import confinement
 from doggies.services.notifications.resolve import NotificationPlan, resolve_notification_plan
 from doggies.services.llm.auth import LONG_LIVED_TOKEN_KEY, long_lived_token_warning
-from doggies.services.runlog import RunLog, current_runlog
+from doggies.services.runlog import RunLog, current_runlog, events_file
 from doggies.services.swift_binaries import swift_binary_freshness
 
 log = logging.getLogger(__name__)
@@ -1081,7 +1081,7 @@ def _read_worker_cost(abs_dir: Path, session_ts: str, *, not_before: str = "") -
         if run_dir.name < not_before:
             break
         try:
-            records = [json.loads(line) for line in (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            records = [json.loads(line) for line in events_file(run_dir).read_text(encoding="utf-8").splitlines()]
         except (OSError, ValueError):
             continue
         if not any(

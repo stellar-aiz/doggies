@@ -127,6 +127,7 @@ class _AbortWatch:
             "PostMeetingAborted",
             "会議後処理の中断が要求されたため終了しました。止まっていた箇所は stack_dumped に記録しています。",
         )
+        self._runlog.publish_events()
         self._exit_process(EXIT_CODE)
 
     def _on_abort(self) -> dict[str, object]:

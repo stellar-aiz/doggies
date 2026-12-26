@@ -1135,7 +1135,7 @@ def test_slow_unit_does_not_hold_back_the_others_and_order_stays_fixed(tmp_path,
 
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
         candidates, excluded, failed = groom.scan(project, log=log, now=now, on_scanned=on_scanned)
-        events_path = log.events_path
+    events_path = log.events_path
     assert arrived[-1] == "sessions" and sorted(arrived) == ["conversations", "logs", "sessions"]
     assert failed == []
     # 先の scan の RunLog が規則 4 の数に入るので、規則 1〜3 で比べる（会議フォルダの結果は同じになる）。

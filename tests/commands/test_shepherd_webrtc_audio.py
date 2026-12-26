@@ -524,7 +524,7 @@ def test_capture_rate_and_rtp_stats_every_interval():
 
 
 def _events(runlog: RunLog, name: str) -> list[dict]:
-    if not (runlog.dir / "events.jsonl").exists():
+    if not runlog.events_path.exists():
         return []
     return [e for e in read_runlog_events(runlog.dir) if e["event"] == name]
 

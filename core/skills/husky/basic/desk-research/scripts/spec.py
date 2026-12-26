@@ -109,6 +109,7 @@ RULES = {
 
 RUNLOG_DIR = ".doggies/logs/husky"
 CHAT_RUN = re.compile(r"^\d{8}-\d{6}-chat(?:-\d+)?$")  # husky chat の RunLog（1 会話プロセス = 1 run）
+RUNLOG_SPOOL_ENV = "DOGGIES_RUNLOG_SPOOL"  # 実行中の run の記録の置き場。会話が終わると RUNLOG_DIR へ移る
 CHAT_OPENED_EVENT = "chat_opened"  # 会話の鍵（payload.chat_key）を載せる行
 CHAT_KEY_ENV = "DOGGIES_CHAT_KEY"  # host（husky chat）がこの会話の鍵を子へ渡す
 DROPPED_QUERY_PARAMS = ("utm_",)  # 前方一致で落とすクエリ引数
