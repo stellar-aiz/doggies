@@ -32,12 +32,13 @@ wire の ``error`` には理由の名前 ``fork_reason`` を出す。Desktop は
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -228,6 +229,31 @@ def read_turns(project: Path, dog: str, key: str) -> tuple[list[dict], bool]:
     except ValueError as exc:  # UnicodeDecodeError・JSONDecodeError を含む
         raise HistoryError(HISTORY_UNREADABLE) from exc
     return rows, torn
+
+
+def period_turns(project: Path, start: date, end: date) -> Iterator[tuple[str, str, dict]]:
+    """観測者の現地日で両端を含む期間の発言を、犬・会話の鍵・行の順で返す。
+
+    分岐で run_id は変わる。犬・保存時刻・結果・依頼・応答が完全一致する行は
+    同じ出来事とみなし、会話の鍵の順で最初の行だけを残す。本文全体は保持しない。
+    完了以外も返す。読めない履歴や未確定の末尾があれば、不完全な集計を出さずに止める。
+    """
+    if start > end:
+        raise ValueError("invalid_period")
+    for dog in ("husky", "doberman"):
+        seen: set[bytes] = set()
+        for key in history_keys(project, dog):
+            rows, torn = read_turns(project, dog, key)
+            if torn:
+                raise HistoryError(HISTORY_TAIL_INCOMPLETE)
+            for row in rows:
+                if not start <= datetime.fromisoformat(row["at"]).astimezone().date() <= end:
+                    continue
+                fields = [row[k] for k in ("at", "outcome", "prompt", "reply")]
+                digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).digest()
+                if digest not in seen:
+                    seen.add(digest)
+                    yield dog, key, row
 
 
 def _validate(row: dict) -> None:
