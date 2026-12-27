@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.husky import doctor
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_logs
 
 from tests.link_fixtures import make_symlink
 
@@ -39,7 +40,7 @@ def test_normal_chat_without_gate_or_journal_is_healthy_and_does_not_call_model(
     response = CliRunner().invoke(cli, ["doctor", "husky", str(tmp_path), "--json"])
     assert response.exit_code == 0, response.output
     assert json.loads(response.output)["runs"] == [{"run": run.name, "status": "completed"}]
-    summary = next((tmp_path / ".doggies/logs/husky").glob("*-doctor/summary.json"))
+    summary = next((project_logs(tmp_path) / "husky").glob("*-doctor/summary.json"))
     assert json.loads(summary.read_text())["check_type"] == "chat_run"
 
 
@@ -413,16 +414,17 @@ def test_running_run_is_not_reported_as_success(tmp_path):
 
 
 def test_no_runs_cli_returns_failure_and_keeps_diagnostic_runlog(tmp_path):
+    (tmp_path / ".doggies/logs/husky/20261023-100000-chat").mkdir(parents=True)
     response = CliRunner().invoke(cli, ["doctor", "husky", str(tmp_path), "--json"])
     assert response.exit_code == 1
     assert json.loads(response.output) == {"runs": []}
-    summaries = list((tmp_path / ".doggies/logs/husky").glob("*-doctor/summary.json"))
+    summaries = list((project_logs(tmp_path) / "husky").glob("*-doctor/summary.json"))
     assert len(summaries) == 1
     assert json.loads(summaries[0].read_text())["run_count"] == 0
 
 
 def test_run_suffixes_are_included_and_sorted_numerically(tmp_path, capsys):
-    root = tmp_path / ".doggies/logs/husky"
+    root = project_logs(tmp_path) / "husky"
     root.mkdir(parents=True)
     for suffix in ("", "-2", "-10"):
         run = root / f"20261006-150000-chat{suffix}"
@@ -436,7 +438,7 @@ def test_run_suffixes_are_included_and_sorted_numerically(tmp_path, capsys):
 
 def test_chat_run_names_do_not_swallow_screen_runs_and_old_runs_are_skipped(tmp_path, capsys):
     """#3461: ``-chat`` は ``-chat-interactive`` に前方一致しない。改名前の run は読まない。"""
-    root = tmp_path / ".doggies/logs/husky"
+    root = project_logs(tmp_path) / "husky"
     names = ("20261006-150000-chat", "20261006-150001-chat-interactive")
     for name in (*names, "20261006-150003-" + "session"):
         run = root / name
@@ -640,7 +642,7 @@ def test_chat_turn_observations_do_not_sum_provider_cumulative_cost(tmp_path, ca
 def test_desktop_links_collision_suffixed_chat_run(tmp_path):
     import re
 
-    line = f"state job_id=ignored runlog={tmp_path}/.doggies/logs/husky/20261023-120000-chat-2 connection=ready"
+    line = f"state job_id=ignored runlog={project_logs(tmp_path) / 'husky'}/20261023-120000-chat-2 connection=ready"
     match = re.fullmatch(r"(state) (.*)", line)
     assert match is not None
     assert doctor._desktop_chat_step(tmp_path, match)["runlog"] == "20261023-120000-chat-2"

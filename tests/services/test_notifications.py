@@ -238,7 +238,7 @@ def test_doctor_receives_delivery_evidence_and_new_vocabulary(tmp_path, monkeypa
         assert failed["destination"] == "0" and failed["operation"] == "post_card"
         assert failed["reason"] == "connection_failed"
         assert any(e["payload"].get("status") == "partial" for e in records)
-        assert str(doctor.LOGS_REL) in prompt
+        assert str(runlog.dir.parent) in prompt
         observed.append(failed)
         return TurnResult(
             text="通知先0のpost_cardがconnection_failed。部分成功。", session_id="", metrics=TurnMetrics()

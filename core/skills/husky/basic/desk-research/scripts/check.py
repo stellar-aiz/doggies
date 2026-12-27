@@ -33,6 +33,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from doggies.paths import is_link
+from doggies.services.runlog_reader import project_runs
+
 HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
@@ -220,6 +223,8 @@ def normalize_query(query):
 
 def iter_events(path):
     """events.jsonl を 1 行ずつ dict で返す（壊れた行・読めないファイルは飛ばす）。"""
+    if is_link(path):
+        return
     try:
         with open(path, encoding="utf-8") as fp:
             for line in fp:
@@ -245,6 +250,8 @@ def run_chat_key(run):
 
 
 def run_status(run):
+    if is_link(run / "summary.json"):
+        return None
     try:
         return json.loads((run / "summary.json").read_text(encoding="utf-8")).get("status")
     except (OSError, ValueError, AttributeError):
@@ -252,10 +259,7 @@ def run_status(run):
 
 
 def chat_runs(project):
-    base = project / spec.RUNLOG_DIR
-    if not base.is_dir():
-        return []
-    return sorted(p for p in base.iterdir() if p.is_dir() and spec.CHAT_RUN.match(p.name))
+    return sorted(p for p in project_runs(project, "husky") if spec.CHAT_RUN.match(p.name))
 
 
 def pick_chat(runs, argument):
@@ -426,7 +430,7 @@ def result_path(version_dir):
 def main():
     ap = argparse.ArgumentParser(description="desk-research の成果物を検査する")
     ap.add_argument("--version-dir", required=True, help="検査する v{n}/")
-    ap.add_argument("--project", default=".", help="プロジェクトルート（RunLog の置き場。既定は cwd）")
+    ap.add_argument("--project", default=".", help="対象プロジェクトのルート（既定は cwd）")
     ap.add_argument("--chat-key", dest="chat_key", default=None, help="照合する会話の鍵（省略時は host の環境変数か走っている run の会話）")
     a = ap.parse_args()
 
@@ -458,7 +462,7 @@ def main():
         "questions": {q["id"]: q["depth"] for q in questions},
         "chat_key": chat_key,
         "chat_key_source": key_source,
-        "runlogs": [r.relative_to(project).as_posix() if r.is_relative_to(project) else str(r) for r in runs],
+        "runlogs": [r.name for r in runs],
         "fetched_urls": len(fetched),
         "searched_queries": len(searched),
         "rules_checked": list(ALL_RULES),

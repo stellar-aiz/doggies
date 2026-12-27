@@ -7,7 +7,7 @@ wire に ``error`` を流す処理は confined 子の中（``_chat`` 等の turn
 ``ClickException`` を stderr へ書いて exit 1 するだけなので、desktop の
 ``spawnDoggies`` から見ると「何も emit せずプロセスが閉じた」ようにしか見えず、
 総称エラー（``closed without emitting turn_completed``）に化ける。RunLog は confined 子の
-中で初めて開くので、プロジェクト内 ``.doggies/logs/`` にも痕跡が残らない。
+中で初めて開くので、端末の案件別 RunLog にも痕跡が残らない。
 
 実際に Windows（confinement 前提未達）でこれが起き、ユーザーにも開発者にも原因が
 一切届かなかった（#1763。当時の enforcement（退役済みの専用ユーザー方式。windows.py。

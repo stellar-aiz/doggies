@@ -2,10 +2,11 @@
 
 desktop（``desktop/src-tauri/src/pdf_preview.rs``）が、project の中から読んだ PDF のバイト列を OS の一時フォルダに書き、
 このコマンドに渡す。このコマンドは project の中のファイルを読み書きしない（入力も出力も一時フォルダ）。project は
-RunLog の置き場所にだけ使う。
+端末上の RunLog の案件を識別するためだけに使う。
 
 標準出力には結果を 1 行の JSON で出す（``{"outcome": ..., "kind": ...}``）。終了コードは成功で 0、失敗で 1。
-RunLog（``.doggies/logs/file/<時刻>-sanitize-pdf``）に ``pdf_sanitize`` の記録を 1 件残す。ファイル名や中身は残さない。
+RunLog（``~/.doggies/logs/projects/<案件キー>/file/<時刻>-sanitize-pdf``）に ``pdf_sanitize`` の記録を 1 件残す。
+ファイル名や中身は残さない。
 """
 
 from __future__ import annotations

@@ -177,6 +177,7 @@ from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_reader import project_runs, read_run_file
 
 # 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
 # 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
@@ -640,14 +641,12 @@ _VOCABULARY["wire_line_unparsed"] = ((), ("length",), (), True)
 _VOCABULARY["wire_line_too_long"] = ((), (), (), True)
 
 
-def _read_log(project: Path, path: Path) -> str:
-    if not path.resolve().is_relative_to(project.resolve()):
-        raise ValueError("log_outside_project")
-    return path.read_text(encoding="utf-8")
-
-
 def _read_events(project: Path, run: Path) -> list[dict]:
-    records = [json.loads(line) for line in _read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    records = [
+        json.loads(line)
+        for line in read_run_file(project, "doberman", run / "events.jsonl").splitlines()
+        if line.strip()
+    ]
     if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
         raise ValueError("doberman_log_invalid_record")
     return records
@@ -781,7 +780,7 @@ def _number(value: object) -> int | float | list[int | float] | None:
 
 def _inspect_summary(run: Path, project: Path) -> dict:
     try:
-        summary = json.loads(_read_log(project, run / "summary.json"))
+        summary = json.loads(read_run_file(project, "doberman", run / "summary.json"))
     except FileNotFoundError:
         return {"result": "interrupted", "evidence": "summary_missing"}
     if not isinstance(summary, dict):
@@ -1025,9 +1024,9 @@ def inspect_run(project: Path, run: Path) -> dict:
 
 def _recent_reports(project: Path, limit: int) -> list[dict]:
     candidates = []
-    for run in (project / ".doggies/logs/doberman").glob("*"):
+    for run in project_runs(project, "doberman"):
         match = _RUN.fullmatch(run.name)
-        if match is not None and run.is_dir():
+        if match is not None:
             candidates.append(((match[1], int(match[3] or 1)), run))
     report = []
     timed_kinds: set[str] = set()
@@ -1088,7 +1087,8 @@ def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
         return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
     try:
         # 同じ会話を後から開いた実行は RunLog から探す。会話の記録に実行の名前を残さない（Issue #412）
-        later = (e for o in run.parent.glob("*-chat*") if o.name > run.name for e in _load_events(project, o)[0] or ())
+        chats = (o for o in project_runs(project, "doberman") if "-chat" in o.name and o.name > run.name)
+        later = (e for o in chats for e in _load_events(project, o)[0] or ())
         if any(e.get("event") == "chat_started" and e["payload"].get("chat_key") == key for e in later):
             return {"result": "interrupted", "evidence": "newer_chat_run"}
         with acquire_session_lock(project, key, dog="doberman"):

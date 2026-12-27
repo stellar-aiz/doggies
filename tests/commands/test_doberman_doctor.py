@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.doberman import doctor
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_logs
 
 _SECRET = "機密の依頼と応答の本文"
 
@@ -134,6 +135,7 @@ def test_running_or_missing_summary_is_interrupted_with_evidence(tmp_path):
 
 
 def test_no_runlog_reports_empty_and_fails(tmp_path):
+    (tmp_path / ".doggies/logs/doberman/20261023-100000-chat").mkdir(parents=True)
     """AC-5"""
     response = CliRunner().invoke(cli, ["doctor", "doberman", str(tmp_path)])
     assert response.exit_code == 1
@@ -148,7 +150,7 @@ def test_limit_shows_latest_only_and_doctor_leaves_runlog(tmp_path):
     code, runs = _doctor(tmp_path, "-n", "1")
     assert code == 0
     assert [run["run"] for run in runs] == [latest.name]
-    summary = json.loads(next((tmp_path / ".doggies/logs/doberman").glob("*-doctor/summary.json")).read_text())
+    summary = json.loads(next((project_logs(tmp_path) / "doberman").glob("*-doctor/summary.json")).read_text())
     assert summary | {"check_type": "doberman_run", "run_count": 1, "error_count": 0} == summary
     # doctor 自身の run は次の診断の対象にならない。
     assert [run["run_kind"] for run in _doctor(tmp_path)[1]] == ["reframe", "chat"]
@@ -407,7 +409,7 @@ def test_patrol_records_what_it_was_at_the_start(tmp_path):
         cli, ["doberman", "patrol", str(tmp_path), "--target", "work", "--limit", "0", "--json"]
     )
     assert response.exit_code == 0
-    (run,) = (tmp_path / ".doggies/logs/doberman").glob("*-patrol*")
+    (run,) = (project_logs(tmp_path) / "doberman").glob("*-patrol*")
     first = json.loads((run / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert first["event"] == "patrol_started"
     assert first["payload"] | {"target": "work", "role": "host", "mode": "apply"} == first["payload"]
@@ -504,7 +506,7 @@ def test_new_sniff_never_writes_the_old_patrol_start_event(tmp_path):
     for args in ((), ("--target", "work")):
         response = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(tmp_path), "--json", *args])
         assert response.exit_code == 0, response.output
-    runs = sorted((tmp_path / ".doggies/logs/doberman").glob("*-sniff*"))
+    runs = sorted((project_logs(tmp_path) / "doberman").glob("*-sniff*"))
     assert len(runs) == 2
     for run in runs:
         names = [json.loads(line)["event"] for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -698,7 +700,7 @@ def test_terminal_screen_run_shows_child_lifecycle_without_argv_or_paths(tmp_pat
 
     argv・stderr・project のパス・本文は写さない。子の RunLog はフォルダの名前だけを出す。
     """
-    child = tmp_path / ".doggies" / "logs" / "doberman" / "20261122-120000-chat"
+    child = project_logs(tmp_path) / "doberman" / "20261122-120000-chat"
     run = _run(
         tmp_path,
         "chat-interactive",

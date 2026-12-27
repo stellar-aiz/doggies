@@ -280,19 +280,6 @@ def _probe_confinement() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _latest_shepherd_session(logs_dir: Path) -> Path | None:
-    """``logs_dir`` 配下で最も新しいセッションディレクトリ（名前降順で先頭）。
-
-    ``RunLog.run_id`` は ``{YYYYMMDD-HHMMSS}-{run_kind}`` なので、mtime ではなく
-    **名前**で並べる。同期・クラウド転送を経ると mtime は録音時刻を保証しない
-    （``shepherd/recordings.py`` の ``list_recordings`` と同じ理由・同じソート）。
-    """
-    if not logs_dir.is_dir():
-        return None
-    sessions = sorted((d for d in logs_dir.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True)
-    return sessions[0] if sessions else None
-
-
 def _probe_recent_degrade() -> dict[str, Any]:
     """直近 1 件の shepherd セッションで launch degrade（#1453）が起きていたかを検知する。
 
@@ -303,19 +290,19 @@ def _probe_recent_degrade() -> dict[str, Any]:
     （``read_events()`` / ``latest_run()`` 等）は ``runlog.py`` に追加しない
     （他に消費者が無い段階での汎用化は時期尚早、YAGNI）。LLM ターンは使わない。
 
-    カレントディレクトリ（対象プロジェクト）に ``.doggies/logs/shepherd/`` が無い・
+    対象プロジェクトの端末内ログが無い・
     セッションが1件も無い・``summary.json`` が読めない、いずれの場合もクラッシュせず
     ``checked: False`` / ``degraded: None`` を返す。
     """
-    from doggies.paths import LOGS_DIR
+    from doggies.paths import is_link
+    from doggies.services.runlog_reader import project_runs
 
-    logs_dir = Path.cwd() / LOGS_DIR / "shepherd"
-    session = _latest_shepherd_session(logs_dir)
+    session = max(project_runs(Path.cwd(), "shepherd"), default=None)
     if session is None:
         return {"checked": False, "session": None, "degraded": None, "note": "shepherd セッションが見つからない"}
 
     summary_path = session / "summary.json"
-    if not summary_path.is_file():
+    if is_link(summary_path) or not summary_path.is_file():
         return {"checked": True, "session": session.name, "degraded": None, "note": "summary.json が無い"}
 
     try:

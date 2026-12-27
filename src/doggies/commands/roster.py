@@ -5,8 +5,8 @@
 - ``--json`` は 1 行の envelope ``roster_imported`` を stdout に出す。失敗も同じ event（``result=failed``）
 - 終了コードは、``created`` / ``unchanged`` / ``replaced`` / ``dry_run`` が 0、``not_replaced`` / ``failed`` が 1
 - 一覧だけを返す動詞は持たない。``--dry-run`` が、束と人の一覧・今回の選択・今の ``team.md`` と同じか違うかを返す
-- 案件の RunLog（``.doggies/logs/project/``、``roster-import``）に ``roster_import`` を 1 つ残す。名簿のフォルダ・
-  結果・理由・バイト数と、束ごとの名前・選んだ人数・全員の人数・読めない理由を残す。人の名前と本文は残さない
+- 案件の RunLog（``~/.doggies/logs/projects/<案件キー>/project/``、``roster-import``）に ``roster_import`` を 1 つ残す。
+  名簿のフォルダ・結果・理由・バイト数と、束ごとの名前・選んだ人数・全員の人数・読めない理由を残す。人の名前と本文は残さない
   （``missing`` も束の名前と件数だけ）。登録されていない案件には RunLog のフォルダも作らない
 """
 

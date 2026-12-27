@@ -1,6 +1,10 @@
 ## 診断対象
 
-`.doggies/logs/shepherd/{YYYYMMDD-HHmmss}-{run_kind}/` 配下の各 run ディレクトリ。1 回の実行 = 1 ディレクトリで、中身は:
+`<案件ログ>/shepherd/{YYYYMMDD-HHmmss}-{run_kind}/` 配下の各 run ディレクトリ。1 回の実行 = 1 ディレクトリ。
+録音の親と子は同じ案件の別の実行で、子が強制終了しても
+`listen_worker_start` の `session_ts` と `turn_metrics` から判明分の費用を追える。
+
+各実行に残る記録
 
 - `summary.json` — listen / join の会議中 LLM（pre-meeting / バックヤードチャット。#3185 より前の run は助言も）は confined worker が回すので、host run の `total_cost_usd` には入らない。**その費用は `worker_cost_usd` / `worker_turn_count` / `worker_cost_unreported_turns`**（confined worker の RunLog＝`worker_run_id` の `turn_metrics` から集計、#1966）を見る
 
