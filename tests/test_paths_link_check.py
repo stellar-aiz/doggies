@@ -231,12 +231,14 @@ def test_runlog_claim_refuses_a_component_that_cannot_be_checked(tmp_path, monke
     assert (log.dir / "summary.json").is_file()
 
     blocked = tmp_path / "blocked"
-    (blocked / ".doggies").mkdir(parents=True)
-    _fail_lstat(monkeypatch, blocked / ".doggies", PermissionError(errno.EACCES, "denied"))
+    from doggies.services.runlog_paths import project_logs
+
+    dog_dir = project_logs(blocked) / "doberman"
+    _fail_lstat(monkeypatch, dog_dir, PermissionError(errno.EACCES, "denied"))
     with pytest.warns(UserWarning, match="refused"):
         with RunLog(cwd=blocked, dog="doberman", run_kind="patrol") as log:
             pass
-    assert not (blocked / ".doggies" / "logs").exists()
+    assert not dog_dir.exists()
 
 
 def test_project_memory_rejects_a_component_that_cannot_be_checked(tmp_path, monkeypatch):

@@ -360,6 +360,8 @@ class RunLog:
     def debug_path(self) -> Path:
         """SDK の ``debug-file``。record scope が ``debug_name`` を持てばそのファイル（turn ごと）。"""
         scope = _scope.get()
+        if self._refused is not None:
+            raise OSError("実行ログの保存先を利用できません")
         return self.dir / scope.debug_name if scope is not None and scope.debug_name else self.claude_debug_path
 
     def redact_value(self, value: Any) -> Any:
@@ -515,6 +517,8 @@ class RunLog:
         payload = self.redact_value(payload)
         try:
             self.ensure_dir()
+            if self._refused is not None:
+                return
             tmp = self.summary_path.with_suffix(".json.tmp")
             # 一時名は O_EXCL で新しく作る（犬が先に置いた symlink を辿らない。#2461）。前回の落ちた run の
             # 残りがあれば消してから。replace は symlink そのものを置き換えるので summary.json 側は安全。
@@ -611,9 +615,9 @@ class RunLog:
                 if ensure_project_logs(self.cwd) != self._root:
                     raise OSError("実行開始前に案件が移動しました")
             else:
-                self._root.mkdir(parents=True, exist_ok=True)
                 if paths.is_link(self._root.parent) or paths.is_link(self._root):
                     raise OSError("ログの親がリンクです")
+                self._root.mkdir(parents=True, exist_ok=True)
             if _HAS_DIR_FD:
                 self._claim_dir_with_fd()
             elif _WINDOWS:

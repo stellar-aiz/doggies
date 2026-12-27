@@ -326,7 +326,7 @@ def test_vocabulary_is_in_the_shared_doctor_guide():
     """#3679 AC-13: 犬の名前を持たない道具の語彙は、共有の診断の手引きにある（憲章 5）。"""
     guide = (Path(__file__).resolve().parents[2] / "core/doctor/shared/work-start.md").read_text(encoding="utf-8")
     for word in (
-        ".doggies/logs/work/",
+        "<案件ログ>/work/",
         "work_start_decided",
         "work_start_refused",
         "needs_confirmation",
