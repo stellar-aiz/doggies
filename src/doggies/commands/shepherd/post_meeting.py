@@ -29,6 +29,7 @@ import click
 from rich.console import Console
 
 from doggies import display
+from doggies.commands import usage
 from doggies.assets import install_user_skills, resolve_project_type
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.shepherd.adapters import CliShepherdRuntime, _CliAgentGateway
@@ -742,6 +743,10 @@ async def _run_post_meeting_confined(
         # 議事録が無い結末は **rc に関わらず失敗**（#1700）。以前は rc==0 なら
         # ``PostMeetingCompleted(minutes_path=None)`` を捏造しており、機械可読な最終 outcome が
         # 成功へ反転していた（Slack にも「会議後処理完了」が出た）。
+        failed = rc != 0 or result.minutes_path is None
+        usage.record(
+            config.abs_dir, "shepherd", "result", artifact="minutes", outcome="failed" if failed else "completed"
+        )
         if rc != 0 or result.minutes_path is None:
             message = confined_failure_message(config.abs_dir, session_ts=config.session_ts, rc=rc, result=result)
             _render_and_emit(ev.PostMeetingFailed(message), wire_out)

@@ -249,6 +249,7 @@ def run_regenerate_minutes(
     import sys
     from pathlib import Path
 
+    from doggies.commands import usage
     from doggies.commands.shepherd.adapters import _FileTranscriptStore
     from doggies.commands.shepherd.event_handlers import wire_emit
     from doggies.commands.shepherd.post_meeting import _run_post_meeting_confined
@@ -297,6 +298,7 @@ def run_regenerate_minutes(
         # 議事録生成の LLM は会議直後と同じく檻の中の子で回す（#3352）。費用と保存先は子の RunLog に
         # 残り、この run には子の run_id と、どの agent / backend で回したかだけを残す（#2985 / #2563）。
         runlog.write_summary(agent=agent, backend=backend_name)
+        usage.record(abs_dir, "shepherd", "create", artifact="minutes")
         try:
             asyncio.run(
                 _run_post_meeting_confined(

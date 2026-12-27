@@ -1140,6 +1140,22 @@ def test_226_ac3_manual_run_does_not_touch_the_check_record(tmp_path, monkeypatc
     assert not (other / _CHECK).exists()
 
 
+def test_usage_counts_only_the_host_once_per_maintenance(tmp_path, monkeypatch, children):
+    from doggies.commands.usage import iter_events
+
+    _seed(tmp_path, minutes=1)
+    _use(_Fake(), monkeypatch)
+    _invoke(tmp_path, "--all")
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=1)
+    _invoke(tmp_path, "--auto")
+    assert children
+    assert [(row["feature"], row["mode"]) for row in iter_events(tmp_path)] == [
+        ("maintenance", "manual"),
+        ("maintenance", "automatic"),
+    ]
+
+
 def test_226_logs_and_ledger_tell_manual_from_auto(tmp_path, monkeypatch, children, capsys):
     _seed(tmp_path, minutes=1)
     _use(_Fake(), monkeypatch)

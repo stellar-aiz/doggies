@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from doggies.commands import pinned_files
+from doggies.commands import pinned_files, usage
 from doggies.commands.doberman import (
     context_proposals,
     context_reflect,
@@ -789,6 +789,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                     return _skip(reason, json_output)
                 if readable:  # 台帳を読めなければ当日停止を確認できない
                     groom.automatic(project, log, clock=_now, execute_if=_enabled)
+            usage.record(project, "doberman", "maintenance", automatic=auto)
             if targets:
                 result = _run(
                     project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id

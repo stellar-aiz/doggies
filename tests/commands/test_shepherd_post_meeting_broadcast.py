@@ -114,6 +114,20 @@ class TestAbandonAtPostMeetingEnd:
             )
         return broadcast
 
+    async def test_minutes_usage_records_result_without_detail(self, tmp_path, monkeypatch):
+        from doggies.commands.usage import iter_events
+
+        minutes = tmp_path / "機密.md"
+        minutes.write_text("機密")
+        await self._run_confined(tmp_path, monkeypatch, 0, PostMeetingResult(minutes_path=minutes, summary_text="機密"))
+        await self._run_confined(tmp_path, monkeypatch, 1, PostMeetingResult(error_kind="failed", error_message="機密"))
+        rows = list(iter_events(tmp_path))
+        assert [(r["feature"], r["artifact"], r["outcome"]) for r in rows] == [
+            ("result", "minutes", "completed"),
+            ("result", "minutes", "failed"),
+        ]
+        assert "機密" not in str(rows)
+
     async def test_failed_post_meeting_does_not_mark(self, tmp_path, monkeypatch):
         result = PostMeetingResult(error_kind="post_meeting_minutes_failed", error_message="boom")
         broadcast = await self._run_confined(tmp_path, monkeypatch, 1, result)

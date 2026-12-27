@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import click
 from doggies.commands.console_encoding import MARK_WARN
-from doggies.commands import conversation_folders, conversation_history, chat_shutdown
+from doggies.commands import conversation_folders, conversation_history, usage, chat_shutdown
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn, stdin_commands
 from doggies.commands.doberman import (
     context_mcp,
@@ -131,6 +131,9 @@ class Chat(ConversationHost):
         self._before = {rel: _snapshot(self.project, rel) for rel in (KEY_CONTEXT_DIR, MEMORY_DIR)}
         self._reviewed = []
         self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
+        # 無人で始める整理の提案は親の整備に含め、利用者が返事をしたターンから数える。
+        if self._tidy_role != "opening":
+            usage.record(self.project, "doberman", "chat", alias=self.usage_alias, writer=self.record.get("client_id"))
         if self._tidy_role == "opening" and self.record.get("title") is None:
             self.record["title"] = context_proposals.TIDY_TITLE
         digests = None
@@ -242,6 +245,7 @@ async def run(
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
     client_id: str | None = None,
+    usage_alias: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_session_key(key)
@@ -259,6 +263,7 @@ async def run(
             )
             session_id = record["session_id"]
             chat = Chat(project, key, record, opening, log, json_output=json_output, force=force)
+            chat.usage_alias = usage_alias
             chat.owner = asyncio.current_task()
             log.observer = chat.observe
             if json_output:
@@ -348,6 +353,7 @@ def run_chat(
     owner_pid: int | None = None,
     close_on_eof: bool = False,
     client_id: str | None = None,
+    usage_alias: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_session_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
@@ -376,7 +382,7 @@ def run_chat(
     else:
         # 会話の作成元にするこの端末の ID（Issue #383）。子は個人設定を読まないので値だけを渡す。
         if (client := conversation_history.host_client_id(_warn_host)) is not None:
-            argv += ["--client-id", client]
+            argv += ["--client-id", client, f"--usage-alias={usage.host_alias()}"]
     rc = confinement.reexec_confined(
         argv, project_dir=project, backend_name=backend_name, conversation_id=conversation_id
     )
@@ -395,6 +401,7 @@ def run_chat(
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
             client_id=client,
+            usage_alias=usage_alias,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。

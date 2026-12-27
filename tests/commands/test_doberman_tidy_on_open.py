@@ -190,6 +190,26 @@ def test_check_outcomes_are_logged_for_doctor(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_usage_counts_only_the_reply_to_an_automatic_proposal(tmp_path, monkeypatch):
+    from doggies.commands.usage import iter_events
+
+    _context(tmp_path, 6000)
+    key = _assigned(context_proposals.plan(tmp_path))
+    _install_fakes(monkeypatch, backend=Backend())
+    for question in (context_proposals.TIDY_PROMPT, "それで進めて"):
+        await chat.run(
+            tmp_path,
+            key,
+            backend_name="claude",
+            commands=commands(prompt(question)),
+            client_id=_HERE,
+            usage_alias="試験",
+        )
+    (row,) = iter_events(tmp_path)
+    assert (row["feature"], row["mode"]) == ("chat", "manual")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 async def test_opening_turn_is_read_only_and_marks_the_proposal(tmp_path, monkeypatch, provider):
     """AC-4: 最初のターンは整理の手順つきで、実行環境を渡さない。終えたら「整理の提案があります」になる。"""

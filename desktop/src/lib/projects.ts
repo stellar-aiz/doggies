@@ -68,6 +68,16 @@ function runProjects(
   })
 }
 
+/** 選択済み案件での起動を 1 件だけ記録する。画面の切り替えは待たせない。 */
+export async function recordProjectOpen(repoRoot: string, path: string): Promise<void> {
+  await spawnDoggies({
+    repoRoot,
+    args: ['project', 'opened', '--', path],
+    secretCapabilities: [],
+    onEvent: () => {},
+  })
+}
+
 /** レジストリ登録済みプロジェクトの一覧（#1214 AC-4）。 */
 export function listProjects(repoRoot: string): Promise<ProjectEntry[]> {
   return runProjects(repoRoot, ['project', 'list', '--json'])
