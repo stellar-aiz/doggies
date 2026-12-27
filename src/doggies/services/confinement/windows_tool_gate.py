@@ -96,7 +96,7 @@ def plan(
 ) -> confinement.ConfinementPlan:
     """直接ファイルツールの read/write allowlist を宣言する。
 
-    session_tmp は必須。project と承認済み bind は rw、runtime と資産は ro とする。
+    session_tmp は必須。project と自案件の実行ログ、承認済み bind は rw、runtime と資産は ro とする。
     この宣言は任意コード実行の OS 隔離を保証しない。
     """
     proj = Path(project).resolve()
@@ -111,6 +111,7 @@ def plan(
     read_roots += _existing_tool_roots(tool_roots)
     # 利用者が承認した bind（#2442）は project と同じく rw。
     binds = tuple(Path(r).resolve() for r in bind_roots if Path(r).is_dir())
+    binds += confinement.project_log_roots(proj)
     read_roots += list(binds)
     return confinement.ConfinementPlan(
         project=proj,

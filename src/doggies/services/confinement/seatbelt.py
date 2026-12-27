@@ -12,7 +12,8 @@ kernel 権限で塞ぐ。ADR ``20260702`` §macOS profile posture（2026-08-04 �
   **「4 つ」と数えないこと。** epic #935 の不変則は 4 要素で書かれているが、**実装が必要と
   する root はそれと一致しない**（2026-08-04 の本番障害。経緯の正本は
   ``assets.own_asset_roots`` の docstring）。
-- **write = project + session tmp のみ**。session tmp は **run ごとに作って run 終了時に破棄する**
+- **write = project + 自案件の実行ログ + session tmp + 承認済み bind**。
+  session tmp は **run ごとに作って run 終了時に破棄する**
   （``_new_session_tmp``。#1552）。複数ターンの会話の session tmp だけは会話ごとに
   ``~/.doggies/conversations`` 配下へ置いて残す（``_conversation_session_tmp``。#1662 / #2610）。
 - profile は手書きせず本モジュールが設定源（project / home）から生成する。
@@ -204,7 +205,7 @@ def build_profile(
     tool_roots: tuple[Path, ...] = (),
     bind_roots: tuple[Path, ...] = (),
 ) -> str:
-    """設定源から SBPL profile 文字列を生成する（deny-default read / write=project+session tmp+bind）。
+    """設定源から SBPL profile 文字列を生成する（deny-default read / write=project+自案件の実行ログ+session tmp+bind）。
 
     ``bind_roots`` は利用者が承認した project 外の rw root（#2442。意味は ``confinement.run_confined``
     が正本）。**空なら 1 行も増えない**。あれば :func:`bind_grant_lines` が writable root の後・
@@ -256,6 +257,8 @@ def build_profile(
     # 利用者が承認した bind（#2442）。host が ``bind_consent`` で判定した正準パスだけが届く。
     for bind_root in bind_roots:
         lines.extend(bind_grant_lines(bind_root))
+    for root in confinement.project_log_roots(proj, home=home):
+        lines.extend(bind_grant_lines(root, executable=False))
 
     # hardlink 経由の脱出を塞ぐ（#1597）。project 内の path でも、**複数の名前を持つ inode**
     # （``st_nlink > 1``）なら他テナントの実体を指しうるので read も write も拒否する。
@@ -318,8 +321,8 @@ def build_profile(
     return "\n".join(lines) + "\n"
 
 
-def bind_grant_lines(root: Path) -> list[str]:
-    """承認した bind（#2442）を project と同じ形の rw root として開ける SBPL。
+def bind_grant_lines(root: Path, *, executable: bool = True) -> list[str]:
+    """承認した bind（#2442）と自案件の実行ログを rw root として開ける。ログに実行権限は不要。
 
     **並びが仕様**（最終マッチ勝ち）: allow（read / write / 存在確認）→ 祖先の鎖の metadata → hardlink の deny。
     名前の denylist（``.env`` 等）は**置かない**（#2442 意思決定 1。列挙は完全にならない。承認画面が
@@ -330,7 +333,7 @@ def bind_grant_lines(root: Path) -> list[str]:
     r = _sbpl_string(root.resolve())
     return [
         f"(allow file-read* file-write* file-test-existence (subpath {r}))",
-        f"(allow file-map-executable (subpath {r}))",
+        *([f"(allow file-map-executable (subpath {r}))"] if executable else []),
         f"(allow file-read-metadata file-test-existence (path-ancestors {r}))",
         f"(deny file-read* file-write* (require-all (subpath {r}) (file-attribute has-multiple-names)))",
     ]
@@ -356,12 +359,12 @@ def confinement_plan(
     bwrap が #1650（#1641）で先に必須化しており、本関数はそれと同じ形に揃える。
 
     ``tool_roots`` は verb が申告した managed tool root（#1733）。read だけに現れ、
-    ``write_roots`` は ``project`` / ``session_tmp`` のままである。
+    ``write_roots`` には加わらない。
 
     """
     proj = Path(project).resolve()
     tmp = Path(session_tmp).resolve()
-    binds = tuple(Path(r).resolve() for r in bind_roots)
+    binds = tuple(Path(r).resolve() for r in bind_roots) + confinement.project_log_roots(proj, home=home)
     return confinement.ConfinementPlan(
         project=proj,
         read_roots=(*read_roots(proj, tmp, home=home, backend_name=backend_name, tool_roots=tool_roots), *binds),

@@ -11,7 +11,7 @@ backend 非依存であり、``bwrap`` / ``seatbelt`` / ``windows_tool_gate`` �
 本プリミティブ ``path_within_roots`` を呼ぶ。``claude.py`` には既に同種の tool 入力フィールド表
 （``_tool_use_hint`` の ``("url","query","file_path","command")``）があり、そこが唯一の置き場。
 
-本モジュールは **pure な決定ロジックのみ**を持つ（``Path.resolve()`` 以外の I/O 副作用は無い）。
+本モジュールは **pure な決定ロジックのみ**を持つ（``Path.resolve()`` と ``stat()`` 以外の I/O 副作用は無い）。
 
 ``ConfinementPlan``（``read_roots`` / ``write_roots`` を持つ）は ``services/confinement/__init__.py``
 に定義されているが、本プリミティブは roots の tuple を直接受け取るので import 依存は持たない
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import ntpath
+import stat
 from pathlib import Path, PurePath
 from typing import Callable
 
@@ -81,5 +82,17 @@ def path_within_roots(raw_path: str, cwd: str | Path, roots: tuple[Path, ...]) -
     呼び出し側（backend）が read 系なら ``plan.read_roots`` を、write 系なら ``plan.write_roots``
     を ``roots`` に渡す。大小文字非依存の包含判定は :func:`_within` に委ねる。
     """
-    target = (Path(cwd) / raw_path).resolve()
-    return _within(target, roots)
+    try:
+        target = (Path(cwd) / raw_path).resolve()
+    except (OSError, RuntimeError):
+        return False
+    if not _within(target, roots):
+        return False
+    try:
+        # resolve だけでは別案件のファイルに張った hardlink は判別できない。
+        info = target.stat()
+    except FileNotFoundError:
+        return True  # 許可範囲内の新規ファイル
+    except OSError:
+        return False
+    return not (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)

@@ -74,7 +74,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 | 種類 | 置き場所 |
 |---|---|
 | 成果物（議事録・分析 md・PPTX 等） | プロジェクトディレクトリ配下（＝同期フォルダ内） |
-| 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/` |
+| 案件別の実行ログ（RunLog） | 本人の端末の `~/.doggies/logs/projects/{物理フォルダ名}-{ハッシュ}/{犬}/{実行ID}/` |
 | プロジェクト固有設定 | `{プロジェクト}/.doggies/settings.json` |
 | 利用者個人の設定・API キー | `~/.doggies/config/settings.json`（同期フォルダの外） |
 | Claude の長命トークン | OS のセキュアストレージ（macOS Keychain / Windows Credential Manager。service `doggies`） |
@@ -109,8 +109,13 @@ Windows の Codex にはファイルアクセスを強制する檻がなく、�
 
 | 操作 | 方針 |
 |---|---|
-| 書き込み | **既定拒否**。作業中のプロジェクト配下・セッション用一時ディレクトリ・利用者が承認した bind（project 設定 `plugins.<name>.bind` の提案を `doggies project bind approve` で承認したフォルダ。`~/.doggies/repos/` 配下に限る）のみ許可（#2442） |
-| 読み取り | **既定拒否**。作業中のプロジェクト配下・エージェントのスキル定義・doggies 自身のランタイムと宣言的資産・犬へ注入する plugin の skill の置き場・セッション用一時ディレクトリ・承認した bind だけを allowlist で許可。列挙は `assets.own_asset_roots()` が唯一の正本で、固定の個数として数えない |
+| 書き込み | **既定拒否**。作業中のプロジェクト配下・同じ案件の端末内実行ログ・セッション用一時ディレクトリ・利用者が承認した bind（project 設定 `plugins.<name>.bind` の提案を `doggies project bind approve` で承認したフォルダ。`~/.doggies/repos/` 配下に限る）のみ許可（#2442） |
+| 読み取り | **既定拒否**。作業中のプロジェクト配下・同じ案件の端末内実行ログ・エージェントのスキル定義・doggies 自身のランタイムと宣言的資産・犬へ注入する plugin の skill の置き場・セッション用一時ディレクトリ・承認した bind だけを allowlist で許可。doggies 自身の資産の列挙は `assets.own_asset_roots()` が唯一の正本で、固定の個数として数えない |
+
+実行ログはホストで保存先を検査し、作業中の案件のディレクトリだけを許可する。
+全犬が同じ端末の同じ案件の過去と現在の実行を参照できる。
+共通親の内容と他案件の記録は許可しない。保存先を安全に用意できないときは
+ログ領域を許可せず、同期フォルダへの代替書き込みもしない。
 
 plugin の host 道具（`doggies tool <plugin>:<name>`）を檻の中の犬が turn の途中で呼べるのは、利用者が `doggies project tool allow` で事前に許可した `(project, 道具, 引数の先頭)` の組だけである（`~/.doggies/config/tool_grants.json`。LLM は書けない）。turn の途中では承認を聞く相手が無いため、名前だけの許可は作らず、引数の先頭で縛る（#2451、#2421 意思決定 15）。台帳に書く口（`project tool allow` / `project bind approve`）と host で道具を直接動かす口（`doggies tool <plugin>:<name>`）の承認は、端末の y か、呼び手が確認済みを宣言する `--yes` のどちらかだけで、どちらも無ければ書かない・動かさない（#2659。desktop はダイアログの後に `--yes` を付けて spawn する）。檻の中からは `--yes` でも `host_only` で拒み、台帳そのものも檻に開けない。 依頼と答えのやり取りに使う session tmp は LLM が書ける場所なので、host はそこで symlink を辿らず（`O_NOFOLLOW` / `dir_fd`）・既存の名前に上書きせず、道具そのものは host 自身の一時 dir で動かす（判定に使った引数と道具に渡す引数が同じ物であることを、LLM が書ける file に依存させない）。
 

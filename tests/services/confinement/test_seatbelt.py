@@ -25,6 +25,7 @@ import click
 import pytest
 
 from doggies.services import confinement
+from doggies.services.runlog_paths import project_logs
 from doggies.services.confinement import _seatbelt_base_policy as base_policy
 from doggies.services.confinement import seatbelt
 from tests.commands.conftest import FakeAsyncProc
@@ -251,9 +252,13 @@ def test_plan_declares_the_same_roots_the_profile_grants(tmp_path):
     project = tmp_path / "03_Project" / "clientA"
     project.mkdir(parents=True)
     session_tmp = tmp_path / "sess"
+    (tmp_path / "home").mkdir()
     plan = seatbelt.confinement_plan(project=project, session_tmp=session_tmp, home=tmp_path / "home")
 
-    assert plan.read_roots == tuple(seatbelt.read_roots(project, session_tmp, home=tmp_path / "home"))
+    assert plan.read_roots == (
+        *seatbelt.read_roots(project, session_tmp, home=tmp_path / "home"),
+        project_logs(project, home=tmp_path / "home").resolve(),
+    )
     assert plan.grants_egress_credential is False
     assert plan.settings_scrubbed is True
 

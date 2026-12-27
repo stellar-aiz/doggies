@@ -24,6 +24,7 @@ import click
 import pytest
 
 from doggies.services import confinement
+from doggies.services.runlog_paths import project_logs
 from doggies.services.runlog import RunLog
 from doggies.services.confinement import bwrap
 from tests.commands.conftest import FakeAsyncProc
@@ -375,8 +376,8 @@ def test_absent_tool_root_is_dropped(tmp_path):
     assert str(missing) not in args
 
 
-def test_only_project_and_session_tmp_are_bound_read_write(tmp_path):
-    """rw（``--bind``）で持ち込むのは project と session tmp だけ（#1641 AC-3）。
+def test_project_logs_and_session_tmp_are_bound_read_write(tmp_path):
+    """rw（``--bind``）で持ち込むのは project と自案件の実行ログと session tmp だけ（#1641 AC-3）。
 
     read-only の root（runtime / ``src/`` / ``core/`` / skills / 凍結 entrypoint）が rw で bind
     されると epic #935 の ``skills(ro)`` / ``runtime(ro+exec)`` が namespace レベルで崩れる。
@@ -386,7 +387,7 @@ def test_only_project_and_session_tmp_are_bound_read_write(tmp_path):
     args = bwrap.confinement_args("/usr/bin/bwrap", project, session_tmp)
 
     rw = [args[i + 1] for i, a in enumerate(args) if a == "--bind"]
-    assert rw == [str(project), str(session_tmp)]
+    assert rw == [str(project), str(session_tmp), str(project_logs(project).resolve())]
 
 
 def test_confinement_plan_requires_an_explicit_session_tmp():
@@ -930,6 +931,7 @@ def test_confinement_args_skip_the_declared_injections_when_absent(tmp_path):
     from doggies import paths
 
     home = tmp_path / "empty-home"
+    home.mkdir()
     project = tmp_path / "03_Project" / "clientA"
     project.mkdir(parents=True)
     session_tmp = tmp_path / "session"
@@ -939,4 +941,4 @@ def test_confinement_args_skip_the_declared_injections_when_absent(tmp_path):
         "/usr/bin/bwrap", project, session_tmp, home=home, tool_roots=(paths.injections_dir("husky", home),)
     )
 
-    assert not any(".doggies" in a for a in args)
+    assert {a for a in args if ".doggies" in a} == {str(project_logs(project, home=home).resolve())}
