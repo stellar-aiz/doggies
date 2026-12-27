@@ -241,7 +241,7 @@ describe("AppSidebar のプロジェクト行メニュー（#1446）", () => {
     const u = await openRemoveConfirm("client_a")
 
     // フォルダ自体は消えないことがダイアログに明示されている
-    expect(await screen.findByText(/フォルダやファイル自体は削除しません/)).toBeTruthy()
+    expect(await screen.findByText(/この端末の実行ログを削除します/)).toBeTruthy()
     await u.click(screen.getByRole("button", { name: "削除" }))
 
     expect(removeProjectMock).toHaveBeenCalledTimes(1)

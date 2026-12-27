@@ -252,6 +252,13 @@ export type AudioCaptureTarget = { mode: 'process' | 'device'; name: string | nu
 
 export type DoggiesEnvelope =
   | {
+      event: 'report_preview' | 'report_created'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: import('./bug-report').Report
+    }
+  | {
       event: 'stream_started'
       ts: string
       level: 'info'

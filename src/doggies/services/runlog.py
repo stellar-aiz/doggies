@@ -860,6 +860,10 @@ class RunLog:
                 # str() が空の例外（NotImplementedError() 等）でも失敗理由を残す（#1699）。
                 # 犬側の handler が既に ``error`` イベントを出している経路とは重複しうるが、
                 # 「failed な run には必ず失敗行が 1 行以上ある」構造保証を優先する。
+                from doggies.services.report_trace import capture_trace
+
+                if frames := capture_trace(exc.__traceback__):
+                    self._summary_accum["trace_frames"] = frames
                 self.record_failure(type(exc).__name__, str(exc) or type(exc).__name__)
             elif self._failed_reasons:
                 # ``failed`` は例外由来とは限らない（#1568）。``mark_failed`` が理由を積んだ run も

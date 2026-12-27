@@ -59,7 +59,7 @@ export function RemoveProjectDialog({ project, open, onOpenChange }: RemoveProje
         <AlertDialogHeader>
           <AlertDialogTitle>{uiT("「{{name}}」を削除しますか？", { name: project.name })}</AlertDialogTitle>
           <AlertDialogDescription className="break-all">
-            {uiT("doggies の管理対象から外すだけで、フォルダやファイル自体は削除しません（{{path}}）。 もう一度使うときは設定画面からインポートし直せます。", { path: project.path })}</AlertDialogDescription>
+            {uiT("登録とこの端末の実行ログを削除します。案件のフォルダやファイル自体は削除しません（{{path}}）。 もう一度使うときは設定画面からインポートし直せます。", { path: project.path })}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && <p className="text-sm text-destructive">{renderUiMessage(error)}</p>}
         <AlertDialogFooter>
