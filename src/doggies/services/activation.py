@@ -15,8 +15,10 @@ OSS の配布物（slim）と、同梱の CLI を直接使う経路は検証を�
   並べ直してから、ECDSA P-256 / SHA-256 で確かめる。``signature`` は r と s を 32 バイトずつ並べた 64 バイトの
   base64url（Azure Key Vault の ES256 が返す形）。暗号化はしない
 - 時刻（``effective_from``・``expires_at``）は時差つきの ISO 8601。判定はこの PC の時計で行う
-- ``accounts`` の 1 件は ``os``・``machine``・``name`` が必須、``domain`` が任意。書いてある項目がすべて、この PC の
-  値と大文字・小文字を区別せずに一致したら通す。知らない項目がある記録は通さない
+- 形式 1 の ``accounts`` は ``os``・``machine``・``name`` が必須、``domain`` が任意。
+  書いてある項目がすべて、この PC の値と大文字・小文字を区別せずに一致したら通す。知らない項目がある記録は通さない
+- 形式 2 は各要素の ``target`` だけで照合する。形式 1 の ``name`` は ``target.username``。
+  任意の ``alias.name`` は利用実績の集計専用。照合・書き手・会話の作成元には使わない
 - 置き場は ``~/.doggies/activation/``。読み込んだファイルは中身の SHA256 を名前にして足していき、既存を上書きしない。
   1 つでもすべての確認を通れば使える
 
@@ -32,7 +34,8 @@ import json
 import os
 import platform
 import sys
-from datetime import datetime
+from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +45,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from doggies import paths
+from doggies.services.local_identity import user_at_host
 
 #: 署名を確かめる公開鍵（P-256 の PEM）を渡すビルド時の入力。fat を作る配布者が、自分の鍵の公開鍵を渡す。
 #: ソースには鍵を置かない。対の秘密鍵は配布者が持つ。
@@ -52,13 +56,13 @@ PUBLIC_KEY_ENV = "DOGGIES_ACTIVATION_PUBLIC_KEY"
 PUBLIC_KEY_FILENAME = "activation_public_key.pem"
 
 #: 読める ``payload.format``。
-FORMAT = 1
+FORMATS = (1, 2)
 
 #: 置き場に写すファイルの大きさの上限（バイト）。名簿が数千件でも収まる。
 MAX_BYTES = 1024 * 1024
 
-_ACCOUNT_REQUIRED = ("os", "machine", "name")
-_ACCOUNT_KEYS = frozenset((*_ACCOUNT_REQUIRED, "domain"))
+_ACCOUNT_REQUIRED = frozenset(("os", "machine", "name"))
+_ACCOUNT_KEYS = _ACCOUNT_REQUIRED | {"domain"}
 _OS_NAMES = {"win32": "windows", "darwin": "macos"}
 
 
@@ -108,14 +112,28 @@ def canonical_payload(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _account_matches(record: Any, account: dict[str, str]) -> bool:
-    if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in _ACCOUNT_REQUIRED):
+def _account_matches(record: Any, account: dict[str, str], version: int) -> bool:
+    if not isinstance(record, dict):
         return False
-    if not set(record) <= _ACCOUNT_KEYS:
+    if version == 2:
+        if not record.keys() <= {"target", "alias"}:
+            return False
+        target = record.get("target")
+        if not isinstance(target, dict) or "username" not in target or "name" in target:
+            return False
+        record = dict(target)
+        record["name"] = record.pop("username")
+    if not _ACCOUNT_REQUIRED <= record.keys() <= _ACCOUNT_KEYS:
         return False
     return all(
         isinstance(value, str) and value.casefold() == account.get(key, "").casefold() for key, value in record.items()
     )
+
+
+def _alias(record: dict) -> str:
+    alias = record.get("alias")
+    name = alias.get("name") if isinstance(alias, dict) else None
+    return name.strip() if isinstance(name, str) else ""
 
 
 def _aware(value: Any) -> datetime | None:
@@ -152,21 +170,30 @@ def check_bytes(
     確認の順は、形 → 版 → 署名 → 開始 → 期限 → アカウント。署名を通る前の中身は信用しないので、``company`` などの
     添える項目は署名を通ったときだけ返す。名簿の中身（ほかの人の PC とユーザーの名前）は返さない（件数だけ）。
     """
+    result, _ = _check(data, account=account, now=now, public_key_pem=public_key_pem)
+    return result
+
+
+def _check(
+    data: bytes, *, account: dict[str, str], now: datetime, public_key_pem: str | None
+) -> tuple[dict[str, Any], list[str]]:
+    """本人分の別名は検証後にだけ取り出し、CLI や診断ログへ返す情報と分ける。"""
     pem = builtin_public_key() if public_key_pem is None else public_key_pem
     try:
         document = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return {"result": "malformed"}
+        return {"result": "malformed"}, []
     payload = document.get("payload") if isinstance(document, dict) else None
     signature = document.get("signature") if isinstance(document, dict) else None
     if not isinstance(payload, dict) or not isinstance(signature, str):
-        return {"result": "malformed"}
-    if payload.get("format") != FORMAT:
-        return {"result": "unsupported_format", "format": payload.get("format")}
+        return {"result": "malformed"}, []
+    version = payload.get("format")
+    if type(version) is not int or version not in FORMATS:
+        return {"result": "unsupported_format", "format": payload.get("format")}, []
     if not pem.strip():
-        return {"result": "public_key_missing"}
+        return {"result": "public_key_missing"}, []
     if not _signature_valid(payload, signature, pem):
-        return {"result": "bad_signature"}
+        return {"result": "bad_signature"}, []
 
     accounts = payload.get("accounts")
     effective_from, expires_at = _aware(payload.get("effective_from")), _aware(payload.get("expires_at"))
@@ -179,14 +206,15 @@ def check_bytes(
         "accounts_count": len(accounts) if isinstance(accounts, list) else None,
     }
     if effective_from is None or expires_at is None or not isinstance(accounts, list):
-        return {"result": "malformed", **detail}
+        return {"result": "malformed", **detail}, []
     if now < effective_from:
-        return {"result": "not_yet_effective", **detail}
+        return {"result": "not_yet_effective", **detail}, []
     if now >= expires_at:
-        return {"result": "expired", **detail}
-    if not any(_account_matches(record, account) for record in accounts):
-        return {"result": "account_not_listed", **detail}
-    return {"result": "ok", **detail}
+        return {"result": "expired", **detail}, []
+    matches = [record for record in accounts if _account_matches(record, account, version)]
+    if not matches:
+        return {"result": "account_not_listed", **detail}, []
+    return {"result": "ok", **detail}, [name for record in matches if (name := _alias(record))]
 
 
 def _read(path: Path) -> bytes | None:
@@ -198,6 +226,36 @@ def _read(path: Path) -> bytes | None:
         return None
 
 
+def _stored_files(store: Path) -> Iterator[tuple[str, bytes | None]]:
+    try:
+        names = sorted(entry.name for entry in store.iterdir() if entry.name.endswith(".json"))
+    except OSError:
+        names = []
+    for name in names:
+        yield name, _read(store / name)
+
+
+def usage_name(*, home: Path | None = None, now: datetime | None = None, public_key_pem: str | None = None) -> str:
+    """集計名をホストで決める。最新の発行日時を優先し、同時なら辞書順の先頭を使う。"""
+    pem = builtin_public_key() if public_key_pem is None else public_key_pem
+    if not pem.strip():
+        return user_at_host()
+    now = now or datetime.now().astimezone()
+    account = current_account()
+    candidates: list[tuple[datetime, str]] = []
+    for _, data in _stored_files(activation_dir(home)):
+        if data is None:
+            continue
+        result, names = _check(data, account=account, now=now, public_key_pem=pem)
+        if names:
+            issued = _aware(result["issued_at"]) or datetime.min.replace(tzinfo=timezone.utc)
+            candidates.extend((issued, name) for name in names)
+    if not candidates:
+        return user_at_host()
+    newest = max(issued for issued, _ in candidates)
+    return min(name for issued, name in candidates if issued == newest)
+
+
 def status(
     *, home: Path | None = None, now: datetime | None = None, public_key_pem: str | None = None
 ) -> dict[str, Any]:
@@ -206,12 +264,7 @@ def status(
     account = current_account()
     store = activation_dir(home)
     files: list[dict[str, Any]] = []
-    try:
-        names = sorted(entry.name for entry in store.iterdir() if entry.name.endswith(".json"))
-    except OSError:
-        names = []
-    for name in names:
-        data = _read(store / name)
+    for name, data in _stored_files(store):
         checked = (
             {"result": "unreadable"}
             if data is None

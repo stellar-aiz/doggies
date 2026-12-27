@@ -341,7 +341,7 @@ def test_untrusted_database_and_owner(project, monkeypatch):
 
 
 def test_bad_owner(monkeypatch):
-    monkeypatch.setattr(files.socket, "gethostname", lambda: "../other")
+    monkeypatch.setattr("socket.gethostname", lambda: "../other")
     with pytest.raises(database.Refused, match="invalid_owner"):
         files.owner_name()
 
