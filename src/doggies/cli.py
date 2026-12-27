@@ -21,6 +21,7 @@ from doggies.commands.shepherd.recordings import (
     post_meeting_minutes_cmd,
     regenerate_minutes_cmd,
 )
+from doggies.commands.usage_report import usage_report_cmd
 from doggies.commands.wire_errors import WireErrorCommand
 from doggies.domain.common.ports import EffortLevel, set_effort_hint
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
@@ -83,6 +84,9 @@ def cli(ctx: click.Context) -> None:
         # 設定と台帳を移せなければ止める（続けると空の台帳ができ、旧の台帳が置き去りになる。#3519）
         if stopping := store_migration.stopping(records):
             raise click.ClickException(store_migration.stop_message(stopping))
+
+
+cli.add_command(usage_report_cmd)
 
 
 class BackendUnavailable(click.ClickException):
