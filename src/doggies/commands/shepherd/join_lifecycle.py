@@ -58,7 +58,7 @@ _TEAMS_JOINED_MARKERS = {
 # Teams の許可待ち。表示名を含む挨拶や句読点には依存しない（#545）。
 _TEAMS_LOBBY_MARKERS = {
     "lobby_waiting": (
-        "text=/ホストが間もなく参加をお知らせします|他の人がまもなく入室を許可します|"
+        "text=/ホストが間もなく参加をお知らせします|入室を許可します|"
         "Someone will let you in soon|ロビーにいます|You're in the lobby/i"
     ),
 }
