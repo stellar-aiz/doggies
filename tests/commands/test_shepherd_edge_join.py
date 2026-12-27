@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from doggies.commands.shepherd import browser as b
+from doggies.commands.shepherd import join_lifecycle as lifecycle
 from doggies.domain.shepherd.ports import JoinFailed
 from doggies.services.runlog import RunLog
 from tests.experiments.join470 import run
@@ -89,14 +90,45 @@ async def _measure(provider, scenario, url, work):
     return result
 
 
-@pytest.mark.skipif(not os.environ.get("DOGGIES_TEST_EDGE"), reason="検証用のブラウザ未指定")
-@pytest.mark.parametrize("provider", ["teams", "google_meet"])
-@pytest.mark.parametrize("case", run.CASES)
-async def test_edge_join(monkeypatch, tmp_path, provider, case):
+@pytest.fixture
+def use_edge(monkeypatch):
+    if not os.environ.get("DOGGIES_TEST_EDGE"):
+        pytest.skip("検証用のブラウザ未指定")
     monkeypatch.setattr(b, "uses_system_edge", lambda: True)
     monkeypatch.setattr(b, "_edge_executable", lambda: Path(os.environ["DOGGIES_TEST_EDGE"]))
     monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+
+
+@pytest.mark.parametrize("provider", ["teams", "google_meet"])
+@pytest.mark.parametrize("case", run.CASES)
+async def test_edge_join(use_edge, tmp_path, provider, case):
     row = await run.measure(
         SimpleNamespace(run=_measure), provider, case, (run.ROOT / "meeting.html").read_bytes(), tmp_path
     )
     assert row["status"] == "成功", row["reasons"]
+
+
+async def test_teams_lobby_admission_after_initial_deadline(use_edge, tmp_path):
+    html = "<p>こんにちは、Shepherd さん。他の人がまもなく入室を許可します。</p>"
+    progress = []
+    with run.origin(html.encode(), "main", []) as url, RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as log:
+        async with b._browser_context() as (_, page):
+            await page.goto(url, wait_until="domcontentloaded", timeout=5000)
+            # 初回の待機期限を短縮し、期限後に主催者が許可した状況を再現する。
+            await page.evaluate("""() => {
+                setTimeout(() => document.body.innerHTML = '<button id="hangup-button">退出</button>', 1500)
+            }""")
+            async with asyncio.timeout(5):
+                await lifecycle.confirm_join(
+                    page,
+                    provider="teams",
+                    joined_markers=lifecycle._TEAMS_JOINED_MARKERS,
+                    lobby_markers=lifecycle._TEAMS_LOBBY_MARKERS,
+                    terminal_markers=lifecycle._TEAMS_TERMINAL_MARKERS,
+                    on_progress=progress.append,
+                    on_joined=lambda: progress.append("joined"),
+                    ceiling_ms=1000,
+                )
+    assert progress == ["lobby", "joined"]
+    events = [json.loads(line)["event"] for line in log.events_path.read_text(encoding="utf-8").splitlines()]
+    assert events.index("lobby_detected") < events.index("bot_joined")
