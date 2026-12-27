@@ -462,3 +462,41 @@ def test_work_folder_alone_marks_a_project_and_legacy_task_folder_does_not(tmp_p
     (legacy / _LEGACY).mkdir(parents=True)
     assert pr.is_project_dir(work) is True
     assert pr.is_project_dir(legacy) is False
+
+
+def test_unregister_purges_only_local_generations(tmp_path):
+    from doggies.services.runlog import RunLog
+    from doggies.services.runlog_paths import project_logs
+
+    a = _make_project(tmp_path / "a", "同名")
+    b = _make_project(tmp_path / "b", "同名")
+    pr.add_project(a)
+    pr.add_project(b)
+    with RunLog(a, "husky", "chat") as first, RunLog(b, "husky", "chat") as second:
+        first.event_sync("start")
+        second.event_sync("start")
+    assert not (a / ".doggies/logs").exists()
+    a.rename(a.with_name("移動"))
+    assert first.events_path.exists()
+    _make_project(a.parent, a.name)
+    assert project_logs(a) != first.dir.parent.parent
+    with RunLog(a, "husky", "chat") as third:
+        third.event_sync("start")
+    assert pr.remove_project(a)
+    assert not first.dir.exists() and not third.dir.exists()
+    assert second.events_path.is_file() and a.exists()
+
+
+def test_removal_failure_keeps_registration(tmp_path, monkeypatch):
+    from doggies.services import runlog_paths
+
+    project = _make_project(tmp_path, "案件")
+    pr.add_project(project)
+
+    def refuse(_project):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(runlog_paths, "remove_project_logs", refuse)
+    with pytest.raises(pr.ProjectRegistryError, match="登録を維持"):
+        pr.remove_project(project)
+    assert pr.is_registered(project)

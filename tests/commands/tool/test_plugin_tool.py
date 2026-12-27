@@ -17,6 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from doggies import __version__
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import approval
 from doggies.commands.tool import plugin_tool
@@ -91,7 +92,7 @@ def _invoke(*args: str, input: str | None = None) -> tuple[int, list[dict], str]
 
 
 def _runs(project: Path) -> list[Path]:
-    root = project / ".doggies" / "logs" / "tool"
+    root = project_logs(project) / "tool"
     return sorted(root.iterdir()) if root.is_dir() else []
 
 
@@ -360,7 +361,7 @@ class TestCageRelay:
                 req = {"id": rid, "plugin": plugin, "tool": tool, "args": [], "project_dir": str(project)}
                 _result, refused = tool_relay.request_via_relay(session_tmp, req)
                 assert refused is not None and refused["reason"] == "request_invalid", (plugin, tool)
-        assert not (project / ".doggies" / "logs" / "evil").exists() and not (project.parent / "evil").exists()
+        assert not (project_logs(project) / "evil").exists() and not (project.parent / "evil").exists()
         assert all("invalid-request" in run.name for run in _runs(project))
 
     def test_tool_whose_source_lives_in_the_cage_is_not_run_on_a_grant(

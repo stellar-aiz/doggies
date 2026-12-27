@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import chat, context_proposals, doctor, procedures
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
@@ -202,7 +203,7 @@ async def test_opening_turn_is_read_only_and_marks_the_proposal(tmp_path, monkey
     assert backend.ctx is not None and backend.ctx.without_execution_environment()
     assert _TIDY in backend.prompts[0]
     assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") == key
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     sizes = [e for e in doctor.inspect_run(tmp_path, run)["events"] if e["event"] == "key_context_size"]
     assert sizes[0]["procedure"] == "tidy"
 

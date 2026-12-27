@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.doberman import context_proposals
@@ -43,7 +44,7 @@ def _invoke(dog: str, verb: str, project: Path, *args: str) -> tuple[int, dict]:
 
 
 def _events(project: Path, dog: str, run_kind: str) -> list[dict]:
-    (run,) = sorted((project / ".doggies/logs" / dog).glob(f"*-{run_kind}*"))
+    (run,) = sorted((project_logs(project) / dog).glob(f"*-{run_kind}*"))
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 

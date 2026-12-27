@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.husky import chat as chat_module
 from doggies.commands.husky import stages
@@ -470,7 +471,7 @@ class TestPluginSkills:
                 plugin_delivery=None if report is None else plugin_skills.encode(report),
             )
         events = [json.loads(line) for line in out.getvalue().splitlines()]
-        (events_path,) = project.glob(".doggies/logs/husky/*-chat/events.jsonl")
+        (events_path,) = project_logs(project).glob("husky/*-chat/events.jsonl")
         captured["runlog"] = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
         return events, captured
 
@@ -649,7 +650,7 @@ class TestBindConsent:
         with contextlib.redirect_stdout(out):
             run_chat(str(tmp_path), json_output=True, chat_key=None, backend_name=backend_name, bind_resolution=handoff)
         events = [json.loads(line) for line in out.getvalue().splitlines()]
-        (events_path,) = tmp_path.glob(".doggies/logs/husky/*-chat/events.jsonl")
+        (events_path,) = project_logs(tmp_path).glob("husky/*-chat/events.jsonl")
         runlog = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
         return events, runlog, captured
 

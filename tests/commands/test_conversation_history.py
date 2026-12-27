@@ -19,6 +19,7 @@ from typing import cast
 import click
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import saved_conversations
 from doggies.commands import conversation_history as history
 from doggies.commands.doberman import chat as doberman_chat
@@ -251,7 +252,7 @@ def _two_prompts(wire):
 
 
 def _husky_report(project: Path) -> dict:
-    run = max((project / ".doggies/logs/husky").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    run = max((project_logs(project) / "husky").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
     return husky_doctor.inspect_run(project, run)
 
 
@@ -386,7 +387,7 @@ def test_husky_does_not_treat_other_failures_as_a_lost_session(harness):  # noqa
 
 def _last_run(project: Path) -> Path:
     """同じ秒に開いた会話の RunLog は ``-chat-2`` のように番号が付く。最後に開いた会話のものを返す。"""
-    return max((project / ".doggies/logs/doberman").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    return max((project_logs(project) / "doberman").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
 
 
 @pytest.mark.asyncio
@@ -707,7 +708,7 @@ def _husky_fork_refused(project: Path, monkeypatch, capsys, source: str, key: st
 
 
 def _fork_run(project: Path, dog: str) -> Path:
-    return max((project / f".doggies/logs/{dog}").glob("*-fork-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    return max((project_logs(project) / dog).glob("*-fork-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
 
 
 def _husky_fork_failure(project: Path) -> dict:

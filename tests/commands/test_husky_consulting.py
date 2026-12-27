@@ -11,6 +11,7 @@ import zipfile
 import pytest
 
 from doggies import assets
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.husky import doctor, preflight
 from doggies.services import husky_rhodopsin
 from doggies.services.runlog import RunLog
@@ -74,7 +75,8 @@ def test_doctor_reads_identity_phases_and_named_failure(tmp_path, capsys, monkey
 
 def _project(tmp_path):
     project = tmp_path / "project"
-    (project / ".doggies" / "logs" / "husky").mkdir(parents=True)
+    project.mkdir(exist_ok=True)
+    (project_logs(project) / "husky").mkdir(parents=True)
     return project
 
 
@@ -99,7 +101,7 @@ def _run(project, script, *args, path=None, skill=SKILL):
 
 
 def _events(project):
-    runs = sorted((project / ".doggies" / "logs" / "husky").glob("*-consulting-slides*"))
+    runs = sorted((project_logs(project) / "husky").glob("*-consulting-slides*"))
     records = [
         json.loads(line) for run in runs for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
     ]

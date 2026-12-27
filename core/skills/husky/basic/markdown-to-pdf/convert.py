@@ -6,7 +6,7 @@ symlink は、ここ（と ``pdf_worker.py``）の検査が拒む。Windows の 
 ファイルアクセスを OS が隔離しないので、この検査がその経路の唯一の歯止めになる。
 
 変換は ``pdf_worker.py`` を同じ doggies の ``tool exec --python`` で別プロセスとして起動し、30 秒で
-打ち切る。記録は ``.doggies/logs/husky/{日時}-markdown-to-pdf/`` に残り、``doggies doctor husky`` が読む
+終了。記録は ``~/.doggies/logs/projects/{案件}/husky/{日時}-markdown-to-pdf/`` に残り、``doggies doctor husky`` が読む
 （出来事 ``pdf_start``・``pdf_phase``・``pdf_worker``・``pdf_result``）。原稿の文字は記録しない。
 """
 
@@ -238,9 +238,6 @@ def run_markdown_pdf(dir: str, source: str, output: str) -> int:
         return 1
     source_name = os.path.relpath(project / source, project)
     output_name = os.path.relpath(project / output, project)
-    if not (project / ".doggies/logs/husky").resolve().is_relative_to(project):
-        print(json.dumps({"status": "failed", "reason": "pdf_log_outside_project"}))
-        return 1
     started = time.monotonic()
     with RunLog(cwd=project, dog="husky", run_kind="markdown-to-pdf") as log:
         log.event_sync("pdf_start", method=METHOD, timeout_seconds=TIMEOUT_SECONDS)
@@ -257,7 +254,7 @@ def run_markdown_pdf(dir: str, source: str, output: str) -> int:
             }
             log.mark_failed(reason)
             log.write_summary(error=reason)
-        report.update(runlog=str(log.dir.relative_to(project)), total_seconds=time.monotonic() - started)
+        report.update(runlog=str(log.dir), total_seconds=time.monotonic() - started)
         log.event_sync("pdf_result", **report)
         log.write_summary(**{key: value for key, value in report.items() if key != "status"})
     print(json.dumps(report, ensure_ascii=False))

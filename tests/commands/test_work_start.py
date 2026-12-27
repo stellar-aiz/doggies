@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.domain.common.object_types import bundled_object_types, check_object
 from doggies.domain.common.tags import read_tag
@@ -73,7 +74,7 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
 
 def _events(project: Path) -> list[dict]:
     rows = []
-    for path in sorted((project / ".doggies/logs/work").glob("*-start*/events.jsonl")):
+    for path in sorted((project_logs(project) / "work").glob("*-start*/events.jsonl")):
         rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     return rows
 

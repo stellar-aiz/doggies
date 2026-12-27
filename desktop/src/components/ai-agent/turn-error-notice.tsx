@@ -4,7 +4,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 // doggies CLI ターン失敗時のエラー表示（#1744）。
 //
 // メッセージ本文に加え、アプリログ（release ビルドでも `tauri_plugin_log`
-// が書き込む OS 標準ログディレクトリ）と RunLog（プロジェクト内 `.doggies/logs/`）を
+// が書き込む OS 標準ログディレクトリ）と RunLog（端末内の案件別ログ）を
 // それぞれ OS のファイルマネージャで開くボタンを出す。以前は `.doggies/logs/` の場所を
 // 文章で案内するだけで、ユーザーが自力でパスを辿る必要があった。
 //
@@ -17,6 +17,8 @@ import { FolderOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { MarkdownText } from "@/components/markdown-text"
 import { openInFileManager } from "@/lib/reveal"
+import { getProjectLogDir } from "@/lib/projects"
+import { REPO_ROOT } from "@/lib/repoRoot"
 import { getAppLogDir } from "@/lib/app-log"
 
 export function TurnErrorNotice({ text, projectDir, uiMessage }: { text: string; projectDir: string; uiMessage?: UiMessage }) {
@@ -37,7 +39,7 @@ export function TurnErrorNotice({ text, projectDir, uiMessage }: { text: string;
           size="sm"
           variant="outline"
           className="h-8 gap-1.5"
-          onClick={() => void openInFileManager(`${projectDir}/.doggies/logs`)}
+          onClick={() => void getProjectLogDir(REPO_ROOT, projectDir).then(openInFileManager)}
         >
           <FolderOpen className="size-3.5" />
           {uiT("RunLog を開く")}</Button>

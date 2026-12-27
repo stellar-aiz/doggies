@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+from doggies.services.runlog_paths import project_logs
 from doggies.services.project_memory import MEMORY_DIR
 
 
@@ -117,7 +118,7 @@ async def test_bundled_codex_connects_to_the_memory_writer(tmp_path):
         with RunLog(cwd=project, dog="husky", run_kind="chat"):
             with pytest.raises(BackendFailure, match="program_not_found"):
                 await _check_memory_mcp(client, broken.id, "husky-chat", config)
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     assert inspect_run(project, run)["memory_mcp"] == {"state": "failed", "reason": "program_not_found"}
 
 

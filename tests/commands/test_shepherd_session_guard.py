@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import session_guard as sg
 from doggies.commands.shepherd.recordings import run_regenerate_minutes
 from tests.commands.conftest import read_runlog_events
@@ -33,7 +34,7 @@ def _session(project: Path, ts: str = TS) -> Path:
 
 
 def _last_run(project: Path) -> Path:
-    return sorted((project / ".doggies" / "logs" / "shepherd").iterdir())[-1]
+    return sorted((project_logs(project) / "shepherd").iterdir())[-1]
 
 
 def _wire(buf: io.StringIO) -> list[dict]:

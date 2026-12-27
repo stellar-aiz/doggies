@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.index import database, files
@@ -106,7 +107,7 @@ def test_cite_logs_reason_without_source_or_text(project):
     assert invoke(*args)["value"] == secret
     Path(SOURCE).unlink()
     assert invoke(*args, ok=False) == {"ok": False, "reason": "source_missing"}
-    events = "".join(p.read_text(encoding="utf8") for p in Path(".doggies/logs/index").glob("*/events.jsonl"))
+    events = "".join(p.read_text(encoding="utf8") for p in (project_logs(Path.cwd()) / "index").glob("*/events.jsonl"))
     assert "source_missing" in events and "cite" in events
     assert secret not in events and SOURCE not in events
 
@@ -286,7 +287,7 @@ def test_ac4_limits_and_logs(project, monkeypatch):
     monkeypatch.setattr(database, "MAX_DB", len(before))
     invoke("apply", data=request(v, ["insert into sales values (zeroblob(200000))"], ["sales"]), ok=False)
     assert project.read_bytes() == before
-    logs = "".join(p.read_text(encoding="utf8") for p in Path(".doggies/logs/index").rglob("*.json*"))
+    logs = "".join(p.read_text(encoding="utf8") for p in (project_logs(Path.cwd()) / "index").rglob("*.json*"))
     assert "index_refused" in logs and "sql_denied" in logs and secret not in logs
 
 
@@ -371,7 +372,7 @@ def test_confined_reader_can_search_but_cannot_apply(project, monkeypatch):
     assert before == (project.read_bytes(), guide.read_bytes())
     events = [
         json.loads(line)
-        for path in Path(".doggies/logs/index").glob("*/events.jsonl")
+        for path in (project_logs(Path.cwd()) / "index").glob("*/events.jsonl")
         for line in path.read_text(encoding="utf8").splitlines()
     ]
     assert any(

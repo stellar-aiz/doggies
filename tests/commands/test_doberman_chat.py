@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import conversation_history, saved_conversations
 import asyncio
 import json
@@ -212,7 +213,7 @@ async def test_maintenance_answer_is_live_but_not_in_runlog_even_on_resume(tmp_p
     rows = events(capsys)
     for name in ("response_text_delta", "response_text_done", "response_finished", "turn_completed"):
         assert [r["payload"]["text"] for r in rows if r["event"] == name] == [secret, secret]
-    logs = list((tmp_path / ".doggies/logs/doberman").glob("*-chat*/events.jsonl"))
+    logs = list((project_logs(tmp_path) / "doberman").glob("*-chat*/events.jsonl"))
     assert len(logs) == 2
     saved = "".join(path.read_text("utf-8") for path in logs)
     assert secret not in saved and "before reading" in saved
@@ -291,7 +292,7 @@ async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch,
     # RunLog には決め方だけを残し、題名は写さない（Husky と同じ。Issue #388）。
     logged = [
         json.loads(line)["payload"]
-        for path in (tmp_path / ".doggies/logs/doberman").glob("*-chat*/events.jsonl")
+        for path in (project_logs(tmp_path) / "doberman").glob("*-chat*/events.jsonl")
         for line in path.read_text("utf-8").splitlines()
         if json.loads(line).get("event") == "chat_titled"
     ]
@@ -685,7 +686,7 @@ async def test_missing_long_lived_token_is_announced_once_before_the_backend_ope
     assert payload["key"] == auth.LONG_LIVED_TOKEN_KEY
     assert payload["title"] and (payload["impact"], payload["remedy"]) == ("影響。", "対処。")
     assert "turn_completed" in names  # 予告はターンを止めない
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     report = doctor.inspect_run(tmp_path, run)
     assert {"event": "preflight_warning", "key": auth.LONG_LIVED_TOKEN_KEY} in report["events"]
     assert report["result"] == "completed"
@@ -709,12 +710,12 @@ async def test_doctor_distinguishes_live_chat_and_stop(tmp_path, monkeypatch):
     async def inputs():
         yield prompt()
         await be.entered.wait()
-        run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+        run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
         assert doctor.inspect_run(tmp_path, run)["result"] == "running"
         yield dict(type="stop")
 
     await chat.run(tmp_path, sk(), backend_name="claude", commands=inputs())
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     report = doctor.inspect_run(tmp_path, run)
     assert report["result"] == "completed"
     assert any(e.get("outcome") == "stopped" for e in report["events"])
@@ -843,7 +844,7 @@ async def test_wire_disconnect_interrupts_backend_and_preserves_partial_without_
     monkeypatch.setattr(chat.wire, "write_jsonl_line", disconnected)
     await asyncio.wait_for(chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt())), timeout=3)
     assert be.interrupts == 1 and be.closed == 1 and len(be.prompts) == 1
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     report = doctor.inspect_run(tmp_path, run)
     assert any(e["event"] == "wire_closed" for e in report["events"])
     assert any(e.get("outcome") == "stopped" for e in report["events"])
@@ -877,7 +878,7 @@ async def test_windows_wire_oserror_after_driver_death_ends_chat_and_releases_lo
     monkeypatch.setattr(chat.wire, "write_jsonl_line", dead_after_ready)
     key = sk()
     await asyncio.wait_for(chat.run(tmp_path, key, backend_name="claude", commands=stdin()), timeout=3)
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     report = doctor.inspect_run(tmp_path, run)
     closed = [e for e in report["events"] if e["event"] == "wire_closed"]
     assert [(e["last_event"], e["kind"], e["errno"]) for e in closed] == [("close_requested", "OSError", 22)]
@@ -1047,7 +1048,7 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
     assert closed.returncode == 0, closed.stderr
     assert "Fatal Python error" not in closed.stderr
     assert closed.events[-1] == "chat_ended"
-    run = next((project / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(project) / "doberman").glob("*-chat"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "completed" and summary["ended_reason"] == "closed"
     assert conversation_history.read_record(project, "doberman", key) is not None
@@ -1098,7 +1099,7 @@ async def test_doctor_shows_no_opening_for_a_chat(tmp_path, monkeypatch):
     """Issue #113: 会話の最初のターンを決める ``opening`` は無くなった。doctor の ``chat_started`` に出さない。"""
     _install_fakes(monkeypatch, backend=Backend())
     await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt()))
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     started = next(e for e in doctor.inspect_run(tmp_path, run)["events"] if e["event"] == "chat_started")
     assert "opening" not in started
 

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import listen, post_meeting
 from doggies.domain.common.ports import TurnResult
 from doggies.services import shepherd_session_manifest as session_manifest
@@ -104,7 +105,7 @@ def test_regenerate_recognizes_in_the_recorded_language(tmp_path, monkeypatch, r
     monkeypatch.setattr("doggies.assets.sweep_project_skills", lambda *a, **k: None)
     recordings.run_regenerate_minutes(str(tmp_path), session_ts="20261110-090011", backend_name="claude")
     assert seen == [expected]
-    run = next((tmp_path / ".doggies/logs/shepherd").glob("*-regenerate-minutes"))
+    run = next((project_logs(tmp_path) / "shepherd").glob("*-regenerate-minutes"))
     assert _language_events(run) == [event]
 
 

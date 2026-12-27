@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.shepherd import join as J
 from doggies.commands.shepherd import listen
@@ -200,7 +201,7 @@ def test_unsupported_meeting_url_is_recorded_without_the_passcode(tmp_path, monk
     _forbid_meeting_start(monkeypatch)
     result, envelopes = _join_json(tmp_path, url)
 
-    runlog_dirs = list((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+    runlog_dirs = list((project_logs(tmp_path) / "shepherd").iterdir())
     assert len(runlog_dirs) == 1
     failed = [e for e in read_runlog_events(runlog_dirs[0]) if e["event"] == "listen_failed"]
     assert [e["payload"]["reason"] for e in failed] == ["unsupported_meeting_url"]
@@ -251,7 +252,7 @@ def test_missing_playwright_refuses_join_before_session(tmp_path, monkeypatch):
     assert error["reason"] == "playwright_unavailable"
     assert "この場の会議を聴く" in error["message"]
     assert "タイムアウト" not in error["message"]
-    (run,) = (tmp_path / ".doggies" / "logs" / "shepherd").iterdir()
+    (run,) = (project_logs(tmp_path) / "shepherd").iterdir()
     events = read_runlog_events(run)
     assert [e["payload"]["reason"] for e in events if e["event"] == "listen_failed"] == ["playwright_unavailable"]
     assert not any(e["event"] == "audio_source_not_ready" for e in events)

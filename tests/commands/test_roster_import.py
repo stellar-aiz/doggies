@@ -13,6 +13,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.services import project_registry as pr
 from doggies.services import roster
@@ -341,7 +342,7 @@ def test_bundle_names_may_contain_parentheses(project: Path, people: Path) -> No
 def test_runlog_names_bundles_but_not_people_or_text(project: Path, people: Path) -> None:
     """AC-11: RunLog に名簿のフォルダ・束の名前・結果・バイト数があり、人の名前と本文が無い。"""
     _run(project, people, "--only", "members", "--only", f"{P}:佐藤 花子")
-    logs = list((project / ".doggies" / "logs" / "project").glob("*roster-import*/*"))
+    logs = list((project_logs(project) / "project").glob("*roster-import*/*"))
     text = "\n".join(p.read_text(encoding="utf-8") for p in logs if p.is_file())
     assert "roster_import" in text and str(people) in text and '"created"' in text and P in text
     event = next(json.loads(line) for line in text.splitlines() if '"roster_import"' in line and '"bundles"' in line)

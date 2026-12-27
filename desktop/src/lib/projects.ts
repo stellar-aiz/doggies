@@ -1,3 +1,4 @@
+import { spawnOneShotEvent } from "./doggies-oneshot"
 // doggies のプロジェクトレジストリ（#1214/#1215）の起動ラッパー。
 //
 // かつては `list-projects -- <org_root>` で org_root 配下を都度列挙していたが、#1214 で
@@ -193,4 +194,9 @@ export function setFavorite(repoRoot: string, path: string, favorite: boolean): 
  * favorite / org_id は CLI 側で引き継がれる。保存後の全件を返す。 */
 export function relinkProject(repoRoot: string, oldPath: string, newPath: string): Promise<ProjectEntry[]> {
   return runProjects(repoRoot, ['project', 'relink', '--json', '--', oldPath, newPath])
+}
+
+export function getProjectLogDir(repoRoot: string, projectDir: string): Promise<string> {
+  return spawnOneShotEvent(repoRoot, ["project", "log-dir", "--", projectDir],
+    { ok: "project_log_dir", refused: "error" }, payload => String(payload.path))
 }

@@ -21,6 +21,7 @@ import pytest
 import reportlab
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.husky import doctor
 from doggies.services.husky_markdown_pdf import safe_font_checks
@@ -208,7 +209,7 @@ def test_degraded_constructs_are_reported_by_line_and_kind_only(project):
     assert {(d["line"], d["kind"]) for d in report["degraded"]} == {(3, "link"), (5, "html"), (7, "heading_level")}
     assert report["degraded_count"] == 3
     assert "secret" not in json.dumps(report["degraded"])
-    run = next((project / ".doggies/logs/husky").iterdir())
+    run = next((project_logs(project) / "husky").iterdir())
     pdf = doctor.inspect_run(project, run)["pdf"]
     assert pdf["degraded_count"] == 3
     assert {d["kind"] for d in pdf["degraded"]} == {"link", "html", "heading_level"}

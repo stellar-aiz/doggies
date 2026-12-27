@@ -6,6 +6,7 @@ import shutil
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import pinned_files
 from doggies.commands.index import database, files
@@ -90,7 +91,7 @@ def test_ambiguous_history(project, monkeypatch, conflict):
     assert files.published(project, "two@local") == other
     assert any(
         '"conflict"' in p.read_text() if conflict else '"no_history"' in p.read_text()
-        for p in project.rglob("events.jsonl")
+        for p in project_logs(project).rglob("events.jsonl")
     )
 
 

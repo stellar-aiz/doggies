@@ -26,7 +26,7 @@ def send(key: str, payload: object) -> None:
 
 
 def run(action: str) -> int:
-    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="speech-models") as log:
+    with RunLog(cwd=Path.home(), local_only=True, dog="shepherd", run_kind="speech-models") as log:
         return _run(action, log)
 
 

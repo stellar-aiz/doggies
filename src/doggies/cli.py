@@ -174,6 +174,22 @@ def project_group() -> None:
     """
 
 
+@project_group.command("log-dir")
+@click.argument("path")
+def project_log_dir(path: str) -> None:
+    """デスクトップで開く、案件別の端末内ログの場所を返す。"""
+    import json
+
+    from doggies.services.jsonl_envelope import envelope
+    from doggies.services.runlog_paths import project_logs
+
+    try:
+        directory = project_logs(Path(path))
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(envelope("project_log_dir", {"path": str(directory)})))
+
+
 @project_group.command("list")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 def project_list_cmd(json_output: bool) -> None:

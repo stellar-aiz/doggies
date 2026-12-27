@@ -9,6 +9,7 @@ import wave
 import numpy as np
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import delayed_transcription as delayed
 from doggies.commands.shepherd.audio_mix import mix_recordings
 from doggies.commands.shepherd.audio_recording import FloatWavWriter
@@ -111,7 +112,7 @@ async def test_real_child_short_recording_does_not_load_recognizer(tmp_path):
         result = await child.stop()
     assert result["reaped"] and result["normal"]
     assert not warnings
-    logs = list((tmp_path / ".doggies/logs/shepherd").glob("*-delayed-transcription/events.jsonl"))
+    logs = list((project_logs(tmp_path) / "shepherd").glob("*-delayed-transcription/events.jsonl"))
     assert len(logs) == 1
     events = [json.loads(line)["event"] for line in logs[0].read_text().splitlines()]
     assert "delayed_child" in events

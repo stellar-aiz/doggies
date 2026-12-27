@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
@@ -100,7 +101,7 @@ def _moved(project: Path) -> bool:
 
 
 def _lock_events(project: Path, run_kind: str) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob(f"*-{run_kind}*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob(f"*-{run_kind}*"))[-1]
     payloads = [event.get("payload", {}) for event in read_runlog_events(run)]
     return [p for p in payloads if p.get("component") == "session_lock"]
 
@@ -122,7 +123,7 @@ def _session(project: Path, ts: str) -> None:
 def _groom_excluded(project: Path) -> set[tuple[str, str]]:
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json"])
     assert result.exit_code == 0, result.output
-    run = sorted((project / ".doggies/logs/doberman").glob("*-groom*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-groom*"))[-1]
     excluded = [e["payload"] for e in read_runlog_events(run) if e["event"] == "groom_excluded"]
     return {(p["id"], p["reason"]) for p in excluded if "id" in p}
 

@@ -10,6 +10,7 @@ import sys
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.tool.memory import run_memory
 from doggies.services.llm.backend import claude_memory
 from doggies.services.project_memory import MISSING, ProjectMemory
@@ -128,7 +129,7 @@ def test_desktop_origin_reads_one_line_and_returns_envelope(tmp_path, monkeypatc
     )
     assert run_memory("desktop") == 0
     assert json.loads(capsys.readouterr().out)["payload"]["entries"][0]["description"] == "a"
-    events = (next((tmp_path / ".doggies/logs/memory").glob("*")) / "events.jsonl").read_text(encoding="utf-8")
+    events = (next((project_logs(tmp_path) / "memory").glob("*")) / "events.jsonl").read_text(encoding="utf-8")
     assert '"origin": "desktop"' in events or '"origin":"desktop"' in events
 
 
@@ -141,7 +142,7 @@ def test_desktop_origin_is_host_only(tmp_path, monkeypatch, capsys):
     assert run_memory("desktop") == 1
     assert json.loads(capsys.readouterr().out)["payload"]["reason"] == "host_only"
     assert not (tmp_path / ".doggies/memories").exists()
-    logs = list((tmp_path / ".doggies/logs/memory").glob("*/events.jsonl"))
+    logs = list((project_logs(tmp_path) / "memory").glob("*/events.jsonl"))
     events = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
     rejected = [e["payload"] for e in events if e["event"] == "memory_operation"]
     assert rejected == [{"origin": "desktop", "ok": False, "reason": "host_only", "changed": False}]
@@ -176,7 +177,7 @@ def test_desktop_utf8_pipe_roundtrip_and_invalid_input(tmp_path):
     assert send({"command": "read", "path": path})["version"] == MISSING
     assert request(b"\xff")["reason"] == "invalid_encoding"
     assert request(b"broken")["reason"] == "invalid_request"
-    logs = list((tmp_path / ".doggies/logs/memory").glob("*/events.jsonl"))
+    logs = list((project_logs(tmp_path) / "memory").glob("*/events.jsonl"))
     events = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
     assert {"invalid_encoding", "invalid_request"} <= {e.get("payload", {}).get("reason") for e in events}
     assert all("日本語の本文" not in log.read_text(encoding="utf-8") for log in logs)

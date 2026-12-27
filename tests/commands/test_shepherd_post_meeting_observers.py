@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import doctor_facts, event_handlers
 from doggies.commands.shepherd.post_meeting import _record_parent, post_meeting_progress
 from doggies.domain.shepherd import events as ev
@@ -201,7 +202,7 @@ async def test_closed_wire_mid_transcription_is_recorded_once_and_processing_con
 
 
 def _write_run(project, run_id, events, summary):
-    run = project / ".doggies" / "logs" / "shepherd" / run_id
+    run = project_logs(project) / "shepherd" / run_id
     run.mkdir(parents=True)
     (run / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
     (run / "events.jsonl").write_text(

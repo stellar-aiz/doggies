@@ -341,6 +341,12 @@ def remove_project(path: str | Path) -> bool:
     after = [p for p in before if canonical_path(p.path) != key]
     if len(after) == len(before):
         return False
+    from doggies.services.runlog_paths import remove_project_logs
+
+    try:
+        remove_project_logs(Path(path))
+    except OSError as exc:
+        raise ProjectRegistryError(f"実行ログを削除できないため登録を維持します（{exc}）") from exc
     save_projects(after)
     return True
 

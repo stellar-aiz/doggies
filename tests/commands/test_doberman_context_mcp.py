@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import stages
 from doggies.commands.doberman.context_files import operate
 from doggies.commands.doberman.context_mcp import (
@@ -225,7 +226,7 @@ def test_stdio_tool_call_finishes_its_runlog(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(sys, "stdout", output)
     main()
     assert json.loads(output.getvalue())["result"]["isError"] is False
-    runs = list((tmp_path / ".doggies/logs/doberman").glob("*-context-operation*"))
+    runs = list((project_logs(tmp_path) / "doberman").glob("*-context-operation*"))
     assert len(runs) == 1
     assert inspect_run(tmp_path, runs[0])["result"] == "completed"
 
@@ -265,7 +266,7 @@ async def test_context_mcp_failure_is_logged_and_reported(tmp_path: Path) -> Non
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat"):
         with pytest.raises(BackendFailure, match="tools_list_timeout"):
             await _check_required_tool(SimpleNamespace(_client=Client()), "thread", "reframe", external_tool(tmp_path))
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     report = inspect_run(tmp_path, run)
     assert any(event.get("reason") == "tools_list_timeout" for event in report["events"])
 
@@ -322,7 +323,7 @@ async def test_missing_program_is_detected_without_provider_wording(tmp_path: Pa
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat"):
         with pytest.raises(BackendFailure, match="program_not_found"):
             await _check_required_tool(SimpleNamespace(_client=Client()), "thread", "reframe", tool)
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-chat"))
     events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     status = next(event for event in events if event.get("event") == "codex_context_mcp_status")
     assert status["payload"]["reason"] == "program_not_found"
@@ -356,7 +357,7 @@ async def test_bundled_codex_connects_to_utf8_context_mcp(tmp_path: Path) -> Non
         with RunLog(cwd=project, dog="doberman", run_kind="chat"):
             with pytest.raises(BackendFailure, match="program_not_found"):
                 await _check_required_tool(client, broken.id, "reframe", tool)
-        run = next((project / ".doggies/logs/doberman").glob("*-chat"))
+        run = next((project_logs(project) / "doberman").glob("*-chat"))
         assert any(event.get("reason") == "program_not_found" for event in inspect_run(project, run)["events"])
 
 

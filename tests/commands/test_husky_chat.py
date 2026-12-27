@@ -6,6 +6,7 @@ journal・会話 1 件の記録・鍵の挙動を決定論で検証する。実 
 
 from __future__ import annotations
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import conversation_history
 
 import uuid
@@ -177,7 +178,7 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
     assert closed.returncode == 0, closed.stderr
     assert "Fatal Python error" not in closed.stderr
     assert closed.events[-1] == "chat_ended"
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "completed" and summary["ended_reason"] == "closed"
     assert conversation_history.read_record(project, "husky", key) is not None
@@ -382,7 +383,7 @@ async def _commands(*steps):
 
 
 def _chat_events(project: Path) -> list[dict]:
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
@@ -588,7 +589,7 @@ def test_stdin_eof_closes_the_chat(harness):
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "stdin_closed", "turns": 1}]
     assert script.closed == 1
     summary = json.loads(
-        next((project / ".doggies/logs/husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
+        next((project_logs(project) / "husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
     )
     assert summary["ended_reason"] == "stdin_closed" and summary["turns"] == 1
 
@@ -734,7 +735,7 @@ def test_failed_stream_fragment_is_not_saved_as_a_reply(harness):
     turn = _saved_turn(project, failed["turn_key"])
     # 失敗でも途中までの応答を残し、完了・停止と区別する（Issue #412）
     assert (turn["outcome"], turn["reply"]) == ("failed", "未確定の断片")
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     assert doctor.inspect_run(project, run)["response_stream"] == [
         {
             "started": True,
@@ -825,7 +826,7 @@ def test_codex_quota_error_explains_observed_auth_and_doctor_correlates_turn(har
     assert error["kind"] == "ProviderSpendLimit"
     assert error["message"].startswith("Quota exceeded.")
     assert guidance in error["message"]
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     report = doctor.inspect_run(project, run)
     assert [stop for stop in report["stops"] if stop["event"] == "turn_execution_stopped"] == [
         {
@@ -874,7 +875,7 @@ def test_limit_stop_keeps_the_partial_reply_before_ending(harness, partial, limi
     assert _shown_turns(project, key)[0]["stop_reason"] == limit_name
     names = [e["event"] for e in _chat_events(project) if e.get("stage") == "chat-host"]
     assert names.index("turn_failed") < names.index("turn_completed")
-    report = doctor.inspect_run(project, next((project / ".doggies/logs/husky").glob("*-chat")))
+    report = doctor.inspect_run(project, next((project_logs(project) / "husky").glob("*-chat")))
     step = next(s for s in report["chat"] if s["event"] == "turn_completed")
     assert step["stopped"] is True and step["stop_result"] == "limit" and step["history_persisted"] is True
 
@@ -912,7 +913,7 @@ def test_doctor_reads_the_chat_run(harness):
         ),
     )
 
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    run = next((project_logs(project) / "husky").glob("*-chat"))
     report = doctor.inspect_run(project, run)
     assert report["status"] == "completed"
     names = [step["event"] for step in report["chat"]]
@@ -1121,7 +1122,7 @@ def test_driver_death_closes_the_wire_but_the_chat_still_ends_cleanly(harness, m
     assert [e["payload"]["last_event"] for e in events if e["event"] == "wire_closed"] == ["turn_completed"]
     assert [e["payload"]["reason"] for e in events if e["event"] == "chat_ended"] == ["stdin_closed"]
     summary = json.loads(
-        next((project / ".doggies/logs/husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
+        next((project_logs(project) / "husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
     )
     assert summary["status"] == "completed" and summary["ended_reason"] == "stdin_closed"
 
@@ -1161,7 +1162,7 @@ def test_driver_death_on_windows_oserror_ends_the_chat_and_releases_the_lock(har
     assert [(p["last_event"], p["kind"], p["errno"]) for p in closed] == [("close_requested", "OSError", 22)]
     assert [e["payload"]["reason"] for e in events if e["event"] == "chat_ended"] == ["stdin_closed"]
     summary = json.loads(
-        next((project / ".doggies/logs/husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
+        next((project_logs(project) / "husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
     )
     assert summary["status"] == "completed" and summary["ended_reason"] == "stdin_closed"
     with acquire_session_lock(project, key, dog="husky"):
@@ -1296,7 +1297,7 @@ def _fail_record_writes(monkeypatch, *, after: int = 0) -> None:
 
 def _chat_steps(project: Path) -> list[dict]:
     """最初の会話の run の手順。glob の順は OS しだいなので、名前（開始時刻）の順で最初を取る。"""
-    run = min((project / ".doggies/logs/husky").glob("*-chat"))
+    run = min((project_logs(project) / "husky").glob("*-chat"))
     return doctor.inspect_run(project, run)["chat"]
 
 
@@ -1680,7 +1681,7 @@ def test_first_prompt_is_summarized_once_and_kept_across_turns_and_resume(harnes
     assert record is not None and record["title"] == "競合の価格比較"
     assert [row["title"] for row in _listed(project)] == ["競合の価格比較"]
     # RunLog には決め方だけを残し、依頼文も題名も複製しない。
-    for run in (project / ".doggies/logs/husky").glob("*-chat"):
+    for run in (project_logs(project) / "husky").glob("*-chat"):
         text = (run / "events.jsonl").read_text(encoding="utf-8")
         assert "競合の価格比較" not in text and "前提の説明" not in text
     titled = [step for step in _chat_steps(project) if step["event"] == "chat_titled"]

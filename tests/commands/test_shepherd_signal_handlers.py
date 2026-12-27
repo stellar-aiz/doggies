@@ -23,6 +23,7 @@ import sys
 import click
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import listen, post_meeting
 from doggies.commands.shepherd.listen_ipc import (
     HOST_STOP_SENTINEL_FILENAME,
@@ -61,7 +62,7 @@ def test_run_listen_error_message_falls_back_to_exception_type(tmp_path, monkeyp
     error = next(e for e in envelopes if e["event"] == "error")
     assert error["payload"]["message"] == "NotImplementedError"
 
-    run_dir = next((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+    run_dir = next((project_logs(tmp_path) / "shepherd").iterdir())
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "failed"
     assert summary["error_type"] == "NotImplementedError"
