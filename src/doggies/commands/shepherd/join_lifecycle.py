@@ -55,10 +55,11 @@ _TEAMS_JOINED_MARKERS = {
     "toolbar": '#hangup-button, [data-tid="hangup-main-btn"], [data-tid="calling-unified-bar"]',
 }
 
-# Teams lobby 検出: 実機 [UI][MANUAL] で aria-label/role/text を確定する (#664)。
+# Teams の許可待ち。表示名を含む挨拶や句読点には依存しない（#545）。
 _TEAMS_LOBBY_MARKERS = {
     "lobby_waiting": (
-        "text=/ホストが間もなく参加をお知らせします|Someone will let you in soon|ロビーにいます|You're in the lobby/i"
+        "text=/ホストが間もなく参加をお知らせします|他の人がまもなく入室を許可します|"
+        "Someone will let you in soon|ロビーにいます|You're in the lobby/i"
     ),
 }
 
