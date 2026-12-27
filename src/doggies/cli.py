@@ -22,6 +22,7 @@ from doggies.commands.shepherd.recordings import (
     post_meeting_minutes_cmd,
     regenerate_minutes_cmd,
 )
+from doggies.commands.improvement_review import review as review_improvements
 from doggies.commands.usage_report import usage_report_cmd
 from doggies.commands.wire_errors import WireErrorCommand
 from doggies.domain.common.ports import EffortLevel, set_effort_hint
@@ -88,6 +89,7 @@ def cli(ctx: click.Context) -> None:
 
 
 cli.add_command(usage_report_cmd)
+cli.add_command(review_improvements)
 
 
 class BackendUnavailable(click.ClickException):
@@ -868,8 +870,21 @@ def connector_setup_cmd(name: str, project_dir: str, to_org: bool, ask_all: bool
 @click.option("--dir", "project", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--from", "start", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="開始日を含む。")
 @click.option("--to", "end", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="終了日を含む。")
-def improvements_cmd(project: Path, start: datetime, end: datetime) -> None:
-    """案件の保存済み会話から繰り返しのある改善候補を抽出する。外部送信はしない。"""
+@click.option(
+    "--discover",
+    is_flag=True,
+    help="対象期間の依頼と応答を指定の言語モデルに渡し、未分類の改善要件を案件内で探索する。",
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def improvements_cmd(project: Path, start: datetime, end: datetime, discover: bool, backend_name: str | None) -> None:
+    """通常は固定の4分類で照合する。--discover では会話を言語モデルに渡して未知の要件を探す。"""
+    if discover:
+        from doggies.commands.improvement_discovery import discover as explore
+
+        backend = _resolve_backend(backend_name, project, stages=("chat-discover",))
+        explore(project.resolve(), start.date(), end.date(), backend)
+        return
     from doggies.commands.improvements import run
 
     run(project, start.date(), end.date())
