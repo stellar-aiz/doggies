@@ -108,8 +108,13 @@ async def test_edge_join(use_edge, tmp_path, provider, case):
     assert row["status"] == "成功", row["reasons"]
 
 
-async def test_teams_lobby_admission_after_initial_deadline(use_edge, tmp_path):
-    html = "<p>こんにちは、Shepherd さん。他の人がまもなく入室を許可します。</p>"
+@pytest.mark.parametrize(
+    "message",
+    ["他の人がまもなく入室を許可します。", "会議が開始すると、誰かが入室を許可します。"],
+    ids=["waiting", "before-start"],
+)
+async def test_teams_lobby_admission_after_initial_deadline(use_edge, tmp_path, message):
+    html = f"<p>こんにちは、Shepherd さん。{message}</p>"
     progress = []
     with run.origin(html.encode(), "main", []) as url, RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as log:
         async with b._browser_context() as (_, page):
