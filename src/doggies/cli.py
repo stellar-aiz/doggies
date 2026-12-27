@@ -190,6 +190,20 @@ def project_log_dir(path: str) -> None:
     click.echo(json.dumps(envelope("project_log_dir", {"path": str(directory)})))
 
 
+@project_group.command("opened", hidden=True)
+@click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+def project_opened_cmd(path: Path) -> None:
+    """デスクトップで実際に選択した登録案件だけに利用を記録する。"""
+    from doggies.commands import usage
+    from doggies.services.project_registry import is_registered
+    from doggies.services.runlog import RunLog
+
+    if not is_registered(path):
+        raise click.ClickException("登録されていない案件です。")
+    with RunLog(cwd=path, dog="desktop", run_kind="project-open"):
+        usage.record(path, "desktop", "project_open", outcome="completed")
+
+
 @project_group.command("list")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 def project_list_cmd(json_output: bool) -> None:
@@ -1662,6 +1676,7 @@ def _doberman_chat_options(command):
             _EFFORT_OPTION,
             click.option("--owner-pid", type=int, default=None, hidden=True),
             click.option("--client-id", default=None, hidden=True),
+            click.option("--usage-alias", default=None, hidden=True),
             click.option("--close-on-eof", is_flag=True, help="Close when the Desktop driver disconnects."),
             click.argument("dir", default="."),
             click.option(
@@ -1687,6 +1702,7 @@ def _doberman_chat(
     owner_pid: int | None,
     close_on_eof: bool,
     client_id: str | None = None,
+    usage_alias: str | None = None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
@@ -1703,6 +1719,7 @@ def _doberman_chat(
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
         client_id=client_id,
+        usage_alias=usage_alias,
     )
 
 
@@ -1716,6 +1733,7 @@ def doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     client_id: str | None,
+    usage_alias: str | None,
     close_on_eof: bool,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
@@ -1737,6 +1755,7 @@ def doberman_chat(
         owner_pid,
         close_on_eof,
         client_id,
+        usage_alias,
     )
 
 
@@ -2312,6 +2331,7 @@ def _stdio_is_tty() -> bool:
 @click.option("--bind-resolution", default=None, hidden=True)
 @click.option("--owner-pid", type=int, default=None, hidden=True)
 @click.option("--client-id", default=None, hidden=True)
+@click.option("--usage-alias", default=None, hidden=True)
 def husky_chat(
     dir: str,
     chat_key: str | None,
@@ -2322,6 +2342,7 @@ def husky_chat(
     bind_resolution: str | None,
     owner_pid: int | None,
     client_id: str | None,
+    usage_alias: str | None,
 ) -> None:
     """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -2356,6 +2377,7 @@ def husky_chat(
         bind_resolution=bind_resolution,
         owner_pid=owner_pid,
         client_id=client_id,
+        usage_alias=usage_alias,
     )
 
 

@@ -42,7 +42,7 @@ from rich.console import Console
 
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
-from doggies.commands import conversation_folders, conversation_history
+from doggies.commands import conversation_folders, conversation_history, usage
 from doggies.commands.conversation_host import ConversationHost, Turn, stdin_commands
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
@@ -502,6 +502,9 @@ class _Chat(ConversationHost):
         )
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
+        usage.record_request(
+            self.project, turn.text, self.spec.skill_names, self.usage_alias, self.record.get("client_id")
+        )
         return _build_turn_prompt(
             turn.text,
             self.abs_dir,
@@ -575,7 +578,7 @@ def _confined_chat_argv(
     if json_output:
         argv.append("--json")
     if client_id is not None:
-        argv += ["--client-id", client_id]
+        argv += ["--client-id", client_id, f"--usage-alias={usage.host_alias()}"]
     return argv
 
 
@@ -603,6 +606,7 @@ def run_chat(
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
     client_id: str | None = None,
+    usage_alias: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -668,6 +672,7 @@ def run_chat(
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
                 client_id=client,
+                usage_alias=usage_alias,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -689,6 +694,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
     client_id: str | None = None,
+    usage_alias: str | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -741,6 +747,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     opening=opening,
                     force=force,
                 )
+                chat.usage_alias = usage_alias
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:

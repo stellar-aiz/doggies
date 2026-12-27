@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import sys
 import click
+from doggies.commands import usage
 from doggies.commands.shepherd.listen_ipc import request_listen_chat
 from doggies.services.runlog import RunLog
 
@@ -26,5 +27,6 @@ def run_chat(dir: str, session_ts: str, question: str | None) -> None:
         except click.ClickException as exc:
             runlog.event_sync("info", stage="chat", action="rejected", reason=exc.message)
             raise
+        usage.record(runlog.cwd, "shepherd", "chat")
         runlog.event_sync("info", stage="chat", action="accepted", session_ts=session_ts)
     click.echo("質問を送信しました", err=True)

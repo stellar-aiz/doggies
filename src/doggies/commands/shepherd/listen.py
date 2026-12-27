@@ -28,6 +28,7 @@ from typing import Any, Awaitable, TextIO
 import click
 from rich.console import Console
 
+from doggies.commands import usage
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.shepherd.adapters import (
@@ -265,6 +266,7 @@ def run_listen(
             shepherd_session_manifest.update(abs_dir / SESSIONS_DIR / session_ts, speech_model=selected.key)
             # 会議の種別を session に残す（#3202。議事録には書かない、Issue #92）。
             shepherd_session_manifest.record_source_type(abs_dir / SESSIONS_DIR / session_ts, SOURCE_LIVE_MEETING)
+            usage.record(abs_dir, "shepherd", "record")
             sleep_inhibitor.start()
             audio_failure = asyncio.run(
                 _listen(

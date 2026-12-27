@@ -72,6 +72,7 @@ class ConversationHost:
         force: Callable = shutdown.unmanaged_force,
         max_duration_seconds: int | None = None,
     ) -> None:
+        self.usage_alias: str | None = None
         self.dog = dog
         self.project = project
         self.key = key

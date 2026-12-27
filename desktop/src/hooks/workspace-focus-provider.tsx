@@ -1,6 +1,8 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { type WorkspaceAgentKind } from "@/components/ai-agent/agents"
 import type { AgentRunTarget } from "@/hooks/useAgentRuns"
+import { recordProjectOpen } from "@/lib/projects"
+import { REPO_ROOT } from "@/lib/repoRoot"
 import { appendAppLog } from "@/lib/app-log"
 import {
   DEFAULT_AGENT,
@@ -24,6 +26,12 @@ export function WorkspaceFocusProvider({ children }: { children: ReactNode }) {
     projectPath: string; agent: WorkspaceAgentKind; target?: AgentRunTarget
     resolve: (accepted: boolean) => void
   } | null>(null)
+
+  // 実際に切り替わった案件だけを数える。未選択、離脱拒否、同じ案件での犬の切り替えは含めない。
+  useEffect(() => {
+    if (projectPath) void recordProjectOpen(REPO_ROOT, projectPath)
+      .catch(() => appendAppLog("[workspace-focus] project usage failed").catch(() => {}))
+  }, [projectPath])
 
   const selectProject = useCallback((next: string) => setProjectPath(next), [])
 

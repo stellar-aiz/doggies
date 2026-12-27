@@ -450,6 +450,29 @@ def test_stdin_reader_failure_ends_once_without_usable_ready(harness, after_read
     assert [event["event"] for event in _chat_events(project)].count("chat_ended") == 1
 
 
+def test_only_accepted_turn_counts_against_host_alias(harness):
+    from doggies.commands.usage import iter_events
+
+    project, _, wire = harness
+    turn = {"type": "prompt", "turn_key": "tk1-" + "a" * 32, "text": "機密の依頼"}
+    asyncio.run(
+        chat_module._chat(
+            project,
+            state.new_chat_key(),
+            backend_name="claude",
+            json_output=True,
+            plugin_report=None,
+            binds=None,
+            commands=_commands(wire.seen("ready"), turn, wire.seen("turn_completed"), turn, {"type": "close"}),
+            client_id="a" * 32,
+            usage_alias="検証者",
+        )
+    )
+    (row,) = iter_events(project)
+    assert (row["alias"], row["dog"], row["feature"]) == ("検証者", "husky", "chat")
+    assert "機密" not in str(row)
+
+
 def test_three_prompts_share_one_backend_chat_and_journal(harness):
     project, script, wire = harness
     key = state.new_chat_key()
@@ -1037,6 +1060,7 @@ class TestEntry:
             "plugin_delivery": None,
             "bind_resolution": None,
             "client_id": None,
+            "usage_alias": None,
             "require_existing": False,
         }
 
