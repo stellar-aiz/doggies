@@ -114,7 +114,7 @@ def test_time_window(key):
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"format": 2}, "unsupported_format"),
+        ({"format": 3}, "unsupported_format"),
         ({"expires_at": "2027-03-31"}, "malformed"),
         ({"effective_from": None}, "malformed"),
         ({"accounts": {}}, "malformed"),
@@ -191,3 +191,110 @@ def test_is_public_key(key):
     assert not activation.is_public_key(pem_of(other_curve))
     assert not activation.is_public_key("")
     assert not activation.is_public_key("鍵")
+
+
+def record_of(alias: str, **changes: str) -> dict:
+    target = {"os": "windows", "machine": "pc-001", "domain": "corp", "username": "Taro", **changes}
+    return {"target": target, "alias": {"name": alias}}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"os": "macos"}, {"domain": "other"}, {"machine": "PC-002"}, {"name": "other"}],
+)
+def test_versions_match_the_same_account(key, changes):
+    # 別名は照合する OS ユーザーの名前と同じでも許可を与えない。
+    account = ACCOUNT | changes
+    old = check(key, signed(key, payload_of()), account=account)
+    new = check(key, signed(key, payload_of(format=2, accounts=[record_of(account["name"])])), account=account)
+    assert old == new
+    assert new["result"] == ("account_not_listed" if changes else "ok")
+
+
+def test_target_shape_and_optional_domain(key):
+    record = record_of("member-a")
+    del record["target"]["domain"]
+    assert check(key, signed(key, payload_of(format=2, accounts=[record])))["result"] == "ok"
+    for invalid in (record | {"group": "x"}, record_of("x", group="x"), record_of("x", name="Taro"), ACCOUNT):
+        assert check(key, signed(key, payload_of(format=2, accounts=[invalid])))["result"] == "account_not_listed"
+    assert check(key, signed(key, payload_of(accounts=[record])))["result"] == "account_not_listed"
+
+
+@pytest.mark.parametrize("alias", [None, {}, {"name": "  "}, {"next": "x"}, {"name": 1}])
+def test_default_usage_name_matches_index(key, tmp_path, monkeypatch, alias):
+    from doggies.commands.index.files import owner_name
+
+    monkeypatch.setattr(activation, "current_account", lambda: dict(ACCOUNT))
+    monkeypatch.setenv("USER", "not-the-owner")
+    store = activation.activation_dir(tmp_path)
+    store.mkdir(parents=True)
+    record = record_of("unused")
+    if alias is None:
+        del record["alias"]
+    else:
+        record["alias"] = alias
+    (store / "new.json").write_bytes(signed(key, payload_of(format=2, accounts=[record])))
+    (store / "old.json").write_bytes(signed(key, payload_of()))
+    assert activation.usage_name(home=tmp_path, now=NOW, public_key_pem=pem_of(key)) == owner_name()
+    assert activation.usage_name(home=tmp_path, now=NOW, public_key_pem="") == owner_name()
+
+
+def test_alias_is_only_for_aggregation(key, tmp_path, monkeypatch):
+    from doggies.commands import conversation_history
+    from doggies.commands.index.files import owner_name
+
+    first = record_of("member-a")
+    first["alias"]["future"] = {"label": "extra"}
+    second = record_of("member-a", machine="PC-002", username="A004821")
+    data = signed(key, payload_of(format=2, accounts=[first, second]))
+    clients = []
+    owners = []
+    for account in (ACCOUNT, ACCOUNT | {"machine": "PC-002", "name": "A004821"}):
+        monkeypatch.setattr(activation, "current_account", lambda account=account: account)
+        monkeypatch.setattr("socket.gethostname", lambda account=account: account["machine"])
+        home = tmp_path / account["machine"]
+        store = activation.activation_dir(home)
+        store.mkdir(parents=True)
+        (store / "key.json").write_bytes(data)
+        assert activation.usage_name(home=home, now=NOW, public_key_pem=pem_of(key)) == "member-a"
+        status = activation.status(home=home, now=NOW, public_key_pem=pem_of(key))
+        assert status["allowed"] and status["files"][0]["accounts_count"] == 2
+        assert "member-a" not in json.dumps(status)
+        owners.append(owner_name())
+        clients.append(conversation_history.client_id(home / ".doggies/config"))
+    assert owners[0] != owners[1]
+    record = {"client_id": clients[0], "backend": "claude"}
+    assert conversation_history.fork_reason(record, client=clients[0], backend="claude") is None
+    assert (
+        conversation_history.fork_reason(record, client=clients[1], backend="claude")
+        == conversation_history.OTHER_CLIENT
+    )
+
+
+def test_only_valid_matching_aliases_compete_by_issue_time_then_name(key, tmp_path, monkeypatch):
+    from doggies.commands.index.files import owner_name
+
+    monkeypatch.setattr(activation, "current_account", lambda: dict(ACCOUNT))
+    store = activation.activation_dir(tmp_path)
+    store.mkdir(parents=True)
+
+    def name() -> str:
+        return activation.usage_name(home=tmp_path, now=NOW, public_key_pem=pem_of(key))
+
+    bad = payload_of(format=2, accounts=[record_of("invalid")], issued_at=NOW.isoformat())
+    (store / "expired.json").write_bytes(signed(key, bad | {"expires_at": NOW.isoformat()}))
+    (store / "future.json").write_bytes(signed(key, bad | {"effective_from": (NOW + timedelta(days=1)).isoformat()}))
+    (store / "tampered.json").write_bytes(signed(key, bad).replace(b"invalid", b"modified"))
+    (store / "other.json").write_bytes(signed(key, bad | {"accounts": [record_of("invalid", machine="PC-002")]}))
+    assert name() == owner_name()
+    records = [record_of("member-z"), record_of("member-b"), record_of("aaa", username="other")]
+    options = [
+        payload_of(format=2, accounts=[record_of("aaa")], issued_at="2026-12-01T10:30:00+10:00"),
+        payload_of(format=2, accounts=records),
+        payload_of(format=2, accounts=[record_of("member-c")]),
+    ]
+    for order in (options, reversed(options)):
+        for i, payload in enumerate(order):
+            (store / f"{i}.json").write_bytes(signed(key, payload))
+        assert name() == "member-b"
+        records.reverse()

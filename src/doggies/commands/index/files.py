@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import socket
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -22,6 +21,7 @@ from doggies.commands.session_lock import acquire_index_lock, pinned_directory
 from doggies.domain.common import index_evidence
 from doggies.domain.common.object_types import bundled_object_types, check_object, is_empty
 from doggies.domain.common.tags import read_tag
+from doggies.services.local_identity import user_at_host
 
 DB_NAME = "main.sqlite3"
 GUIDE = "MAINTENANCE.md"
@@ -40,22 +40,12 @@ def _component(value: str) -> None:
 
 
 def owner_name() -> str:
-    # 環境変数から変更先を指定させない。本人認証には使用しない。
     try:
-        if os.name == "nt":
-            user = os.getlogin()
-        else:
-            import pwd
-
-            user = pwd.getpwuid(os.geteuid()).pw_name
-        host = socket.gethostname()
-        for part in (user, host):
-            _component(part)
+        owner = user_at_host()
+        validate_owner(owner)
     except (KeyError, OSError, Refused) as exc:
         raise Refused("invalid_owner") from exc
-    if "@" in user or "@" in host:
-        raise Refused("invalid_owner")
-    return f"{user}@{host}"
+    return owner
 
 
 def validate_owner(owner: str) -> None:
