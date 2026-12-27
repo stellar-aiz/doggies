@@ -6,7 +6,7 @@
    フレーム数が 0 より大きい（合成の途中で落ちた ``audio.wav`` はヘッダのフレーム数が 0 のまま残る）
 2. ``sessions/{ts}/transcription/`` — 議事録ができている
 3. ``sessions/{ts}/audio.*`` — 議事録ができていて、会議の日時から 30 日以上経ち、``transcript.txt`` が空でない
-4. ``logs/{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
+4. 端末内の案件の ``{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
 5. 会話用フォルダ — そのプロジェクトに発言の履歴が残っている会話のうち、最後に使ってから 30 日以上経ったものの
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
@@ -16,12 +16,14 @@
    ならないもの（議事録が無い、文字起こしが空、``audio.wav`` が無いか不完全。Issue #532）。外から取り込んだ音声も
    区別しない。議事録を作り直せなくなることがあるので、規則 3 に混ぜず、失うものを分けて示す。1 つの録音は 1 つの
    規則にだけ出す。適用で調べ直すのは日数だけで、調べた後に議事録ができていても消す
+8. 案件内の旧ログは 30 日以上経った実行を、直近の件数によらず連番ごと消す。
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Literal
 
 from doggies.commands.doberman import retired_pages
@@ -34,8 +36,11 @@ _LOGS = re.escape(LOGS_DIR.as_posix())
 _TRACKS = r"(?:onsite|remote)\.wav"
 _AUDIO = r"audio\.[A-Za-z0-9]{1,10}"
 
+MIN_AGE = timedelta(days=30)
+LOCAL_LOG = 4
 CONVERSATION = 5
 OLD_RECORDING = 7
+LEGACY_LOG = 8
 
 
 @dataclass(frozen=True)
@@ -79,13 +84,13 @@ RULES: dict[int, Rule] = {
         loses="録音からの議事録の作り直し（文字起こしからの作り直しは残ります）",
         shape=re.compile(rf"{_SESSION}/({_AUDIO})\Z"),
     ),
-    4: Rule(
+    LOCAL_LOG: Rule(
         auto_policy="automatic",
         unit="logs",
         reason="old_beyond_newest_20",
-        text="30日以上前の実行で、新しい20件に入りません",
+        text="この端末で30日以上前に実行し、直近20件に含まれないログです",
         loses="doctor が遡れる履歴",
-        shape=re.compile(rf"{_LOGS}/({SAFE})/({TS}-{SAFE})\Z"),
+        shape=re.compile(rf"({SAFE})/({TS}-{SAFE})\Z"),
         directory=True,
     ),
     # 会話用フォルダには Provider の再開データがある。消すと続けられず、分岐で続ける（Issue #387）。
@@ -111,4 +116,20 @@ RULES: dict[int, Rule] = {
         loses="この会議の録音（文字起こしも無ければ、議事録を作れなくなります）",
         shape=re.compile(rf"{_SESSION}/({_TRACKS}|{_AUDIO})\Z"),
     ),
+    LEGACY_LOG: Rule(
+        auto_policy="automatic",
+        unit="logs",
+        reason="legacy_run_over_30_days",
+        text="案件内に残る30日以上前の旧実行ログです",
+        loses="共有先全員の旧実行ログ（同期でできた複製を含みます）",
+        shape=re.compile(rf"{_LOGS}/({SAFE})/({TS}-{SAFE})\Z"),
+        directory=True,
+    ),
 }
+
+
+def stamp_from_name(name: str) -> datetime | None:
+    try:
+        return datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None

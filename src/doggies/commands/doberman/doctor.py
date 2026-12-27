@@ -27,17 +27,16 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
-容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
-規則6 は旧目次。旧版利用終了の未確認・原本との差・未移行は groom_excluded / groom_kept の reason で判別する。
-規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、最後に使った日時（``last_used``）、
-フォルダの名前（``path``）を出す。会話は一覧と同じ発言のある会話で数え、30 日経っていない・フォルダが無い会話は
-``groom_conversations_scanned`` の件数、読めない会話は ``groom_excluded`` と ``chat_unreadable`` で出す（Issue #412）。
-``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。規則 7 は古い録音。
-候補の走査は単位（``sessions`` は規則 1〜3・7、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
-（#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
-``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
-ほかの単位の候補は出す。一覧は保存せず、形に合わない id は ``path_not_allowed``（Issue #350）。以前の版だけが出す
-``groom_plan_save_failed``（#3455）と理由 ``plan_missing``・``plan_invalid``・``not_in_plan``・``plan_entry_mismatch``。
+容量の整理（groom）は候補の id、理由と合計サイズを出す。規則 6 は旧目次で、旧版利用終了・原本との差・未移行を
+groom_excluded / groom_kept の reason で判別する。規則 5 は会話用フォルダの dog、conversation、last_used、path を出す。
+発言のある会話のうち、30 日未満・フォルダなしは groom_conversations_scanned の件数、読めない会話は
+groom_excluded と chat_unreadable に出す。groom_applied の logs_listed は削除時に犬の全件を数えた回数。
+groom_logs_scanned の rule は 4 が端末内（直近 20 件を保護）、8 が案件内の旧ログ。ともに 30 日以上前が対象。
+実行中は run_active、状態を読めない場合は summary_unreadable で保護する。
+並行走査の単位は sessions（規則 1〜3 と古い録音の 7）、logs（4・8）、conversations（5）。
+groom_scanned は単位ごとの件数と elapsed_ms を出す。失敗は groom_scan_failed の unit と例外の型（reason）、
+groom_planned の failed_units に出し、ほかの単位の候補は出す。一覧は保存せず、形に合わない id は path_not_allowed。
+旧版のみ groom_plan_save_failed と理由 plan_missing・plan_invalid・not_in_plan・plan_entry_mismatch がある。
 作業の月・年フォルダへの移動（``patrol --target work``、#3308）は、議事録の移動と同じ形で、動かした・動かさなかった
 作業の元と先（project からの相対パス）と理由、移動先の年月を出す。理由 ``routine_definitions`` は、
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
@@ -310,7 +309,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         False,
     ),
     "groom_excluded": (("id", "reason", "session", "dog", "run", "conversation"), ("rule",), ("path",), False),
-    "groom_logs_scanned": (("dog",), ("runs", "kept_newest", "kept_recent", "candidates"), (), False),
+    "groom_logs_scanned": (("dog",), ("rule", "runs", "kept_newest", "kept_recent", "candidates"), (), False),
     "groom_conversations_scanned": (
         ("dog",),
         ("conversations", "kept_recent", "no_folder", "candidates"),

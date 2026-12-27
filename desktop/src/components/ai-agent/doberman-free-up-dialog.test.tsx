@@ -16,14 +16,14 @@ const DIR = "/project"
 const candidate = (rule: number, path: string, size: number): DobermanGroomCandidate => {
   const parts = path.split("/")
   return {
-    id: `r${rule}:${parts.at(-2)}:${parts.at(-1)}`, rule, path, kind: rule === 2 || rule === 4 ? "directory" : "file",
+    id: `r${rule}:${parts.at(-2)}:${parts.at(-1)}`, rule, path, kind: rule === 2 || rule === 4 || rule === 8 ? "directory" : "file",
     size_bytes: size, reason: "x", reason_text: "CLI の理由", loses: "CLI の失うもの",
   }
 }
 const ONSITE = candidate(1, ".doggies/sessions/20261109-100000/onsite.wav", 320_000)
 const REMOTE = candidate(1, ".doggies/sessions/20261109-100000/remote.wav", 320_000)
 const AUDIO = candidate(3, ".doggies/sessions/20261005-100000/audio.wav", 1_900_000)
-const LOG = candidate(4, ".doggies/logs/husky/20260920-090000-status", 2_000)
+const LOG = candidate(4, "husky/20260920-090000-status", 2_000)
 const PLAN: DobermanGroomPlan = {
   candidates: [ONSITE, REMOTE, AUDIO, LOG], excluded: [], total_bytes: 2_542_000,
   failed_units: [], notice: "CLI の注意",
@@ -75,6 +75,19 @@ describe("候補の段（#3209 AC-1 / AC-2 / AC-6）", () => {
     for (const box of screen.getAllByRole("checkbox")) expect(box.getAttribute("aria-checked")).toBe("false")
     expect(screen.getByText("選択: 0 件・0 B")).toBeTruthy()
     expect(next().disabled).toBe(true)
+  })
+
+  it("同じ実行名の端末ログと共有済みの旧ログを別々に選択できる", async () => {
+    const legacy = candidate(8, `.doggies/logs/${LOG.path}`, 3_000)
+    planMock.mockResolvedValue({ ...PLAN, candidates: [...PLAN.candidates, legacy], total_bytes: PLAN.total_bytes + 3_000 })
+    const u = await mount()
+    const shared = screen.getByRole("group", { name: "案件内に残る30日以上前の旧実行ログです" })
+    expect(within(shared).getByText("実行ログ husky · 2026-09-20 09:00")).toBeTruthy()
+    await u.click(pick(legacy))
+    expect(pick(LOG).getAttribute("aria-checked")).toBe("false")
+    await u.click(next())
+    expect(screen.getByText("1 件（3.0 KB）を削除します。")).toBeTruthy()
+    expect(screen.getByText(/共有先全員の旧実行ログ/)).toBeTruthy()
   })
 
   it("選んで外すと、また進めなくなる。規則ごとの「すべて選ぶ」は規則の中だけを選ぶ", async () => {
@@ -420,7 +433,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
   const group = (name: string) => screen.getByRole("group", { name })
   const trigger = (name: string) => within(group(name)).getByRole("button") as HTMLButtonElement
   const MIXED = "合成済みの録音（audio.wav）があります"
-  const LOGS = "30日以上前の実行で、新しい20件に入りません"
+  const LOGS = "この端末で30日以上前に実行し、直近20件に含まれないログです"
   const OLD_AUDIO = "議事録ができて30日以上経っています"
   const CONVERSATIONS = "30日以上使っていない会話の会話用フォルダです"
 
@@ -429,7 +442,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     const u = user()
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
     await vi.waitFor(() => expect(runs).toHaveLength(1))
-    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [4, 8], candidates: [LOG] }))
 
     expect(within(group(LOGS)).getByText("1 件・2.0 KB")).toBeTruthy()
     for (const name of [MIXED, OLD_AUDIO, CONVERSATIONS]) {
@@ -458,7 +471,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     const u = user()
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
     await vi.waitFor(() => expect(runs).toHaveLength(1))
-    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [4, 8], candidates: [LOG] }))
     await u.click(trigger(LOGS))
     await u.click(pick(LOG))
     await u.click(next())
@@ -475,7 +488,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
   it("Issue #350 AC-8: 調べられなかった種類は「調べられませんでした」で、ほかの種類は選んで確認へ進める", async () => {
     planMock.mockResolvedValue({
       ...PLAN, candidates: [ONSITE, REMOTE, AUDIO],
-      failed_units: [{ unit: "logs", rules: [4], reason: "RuntimeError" }],
+      failed_units: [{ unit: "logs", rules: [4, 8], reason: "RuntimeError" }],
     })
     const u = user()
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
@@ -502,7 +515,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
       ...PLAN, candidates: [], total_bytes: 0,
       failed_units: [
         { unit: "sessions", rules: [1, 2, 3, 7], reason: "RuntimeError" },
-        { unit: "logs", rules: [4], reason: "OSError" },
+        { unit: "logs", rules: [4, 8], reason: "OSError" },
         { unit: "conversations", rules: [5], reason: "RuntimeError" },
       ],
     })
@@ -520,11 +533,11 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     const u = user()
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
     await vi.waitFor(() => expect(runs).toHaveLength(1))
-    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [4, 8], candidates: [LOG] }))
     await u.click(trigger(LOGS))
     await u.click(pick(LOG))
 
-    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4], candidates: [ONSITE, REMOTE, AUDIO, LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4, 8], candidates: [ONSITE, REMOTE, AUDIO, LOG] }))
     expect(trigger(LOGS).getAttribute("aria-expanded")).toBe("true")
     expect(pick(LOG).getAttribute("aria-checked")).toBe("true")
     // 後から届いた種類は閉じたまま、閉じていても件数とサイズが分かる。
@@ -566,8 +579,8 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
   })
 
   it.each([
-    { stage: "一部の調査が完了", scannedRules: [4] },
-    { stage: "全種類の調査が完了", scannedRules: [1, 2, 3, 4, 5] },
+    { stage: "一部の調査が完了", scannedRules: [4, 8] },
+    { stage: "全種類の調査が完了", scannedRules: [1, 2, 3, 4, 5, 7, 8] },
   ])("$stage した後に CLI が結果を返さず失敗すれば候補を取り下げ、再試行後に届いた古い途中経過を捨てる", async ({ scannedRules }) => {
     const runs = deferredRuns()
     const u = user()
@@ -584,7 +597,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
 
     await u.click(screen.getByRole("button", { name: "再試行" }))
     await vi.waitFor(() => expect(runs).toHaveLength(2))
-    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4], candidates: [AUDIO, LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4, 8], candidates: [AUDIO, LOG] }))
     expect(screen.queryByText("1 件・2.0 KB")).toBeNull()
     expect(within(group(LOGS)).getByText("調査中")).toBeTruthy()
     await act(async () => runs[1].resolve({ ...PLAN, candidates: [ONSITE], total_bytes: ONSITE.size_bytes }))
@@ -597,7 +610,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     const runs = deferredRuns()
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
     await vi.waitFor(() => expect(runs).toHaveLength(1))
-    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    await act(async () => runs[0].progress({ scannedRules: [4, 8], candidates: [LOG] }))
     expect(screen.getAllByText("Scanning")).toHaveLength(5)
     expect(screen.getByText("1 item · 2.0 KB")).toBeTruthy()
     await act(async () => runs[0].resolve({ ...PLAN, candidates: [LOG], failed_units: [{ unit: "conversations", rules: [5], reason: "OSError" }] }))
