@@ -33,3 +33,12 @@
 
 開始の記録（`started`）だけでは成果物の完成を判断できない。
 スキルの自動選択や、回答中のファイル名からの成果物の推定は行わない。
+
+## 観測者による案件内の集計
+
+`usage-report` は端末の `usage` の `report` に記録する。
+`usage_report_completed` の `people` と `examples` は集計名と事例の数。
+不足があれば同じ実行の `usage_read_failed`、対象期間と同期状況を確認する。
+`usage_report_failed` は履歴の破損や末尾の未確定、端末の
+`~/.doggies/usage-reports/` の権限や同時実行を確認する。
+会話の同期や別の集計が完了してから再試行する。集計記録の削除は過去分を失う。
