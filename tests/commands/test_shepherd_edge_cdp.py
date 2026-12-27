@@ -139,7 +139,7 @@ async def test_storage_permissions_profile_and_cancel(executable, tmp_path, capl
 
 
 async def test_cross_process_child_navigation_and_rejection(executable):
-    with origin(b"<body>child</body>", "child", []) as child:
+    with origin(b"<script>window.early = !!window.installed</script>", "child", []) as child:
         html = f'<iframe src="{child.replace("127.0.0.1", "localhost")}/first"></iframe>'
         with origin(html.encode(), "main", []) as url:
             async with edge.edge_context(executable, _ARGS, None, None) as (context, page):
@@ -152,6 +152,7 @@ async def test_cross_process_child_navigation_and_rejection(executable):
                         await asyncio.sleep(0.02)
                     main, first = page.frames
                     assert first.session_id != main.session_id
+                    assert await first.evaluate("() => window.early")
                     send = "data => window.__shepherdAudioChunk(data).then(() => true, () => false)"
                     assert not await first.evaluate(send, "1")
                     assert await first.evaluate(send, "1")
@@ -232,3 +233,32 @@ async def test_compat_layer_edge_lifecycle(executable, monkeypatch, layer):
             env={**os.environ, "TEST_PROFILE": profile.name},
         )
         assert await asyncio.wait_for(probe.wait(), 20) == 0
+
+
+@pytest.mark.parametrize("source", ["url", "blob"])
+async def test_worker_replies_after_auto_attach(executable, source):
+    script = "self.onmessage = e => self.postMessage(e.data + 1)"
+    with origin(b"<body></body>", "main", [], worker=script.encode()) as url:
+        async with edge.edge_context(executable, _ARGS, None, None) as (_, page):
+            await page.goto(url, wait_until="domcontentloaded", timeout=5000)
+            async with asyncio.timeout(5):
+                assert (
+                    await page.evaluate(
+                        f"""async () => {{
+                        const url = {json.dumps(source)} === 'url' ? '/worker.js' :
+                            URL.createObjectURL(new Blob([{json.dumps(script)}], {{type: 'text/javascript'}}));
+                        const worker = new Worker(url);
+                        try {{
+                            return await new Promise((resolve, reject) => {{
+                                worker.onmessage = e => resolve(e.data);
+                                worker.onerror = reject;
+                                worker.postMessage(41);
+                            }});
+                        }} finally {{
+                            worker.terminate();
+                            URL.revokeObjectURL(url);
+                        }}
+                    }}"""
+                    )
+                    == 42
+                )

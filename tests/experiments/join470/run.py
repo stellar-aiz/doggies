@@ -23,14 +23,16 @@ LENGTHS = {1: 4800, 2: 4800, 3: 137}
 
 
 @contextmanager
-def origin(content, role, trace):
+def origin(content, role, trace, *, worker=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            is_worker = worker is not None and self.path == "/worker.js"
+            body = worker if is_worker else content
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Content-Type", "text/javascript" if is_worker else "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(content)
+            self.wfile.write(body)
 
         def do_POST(self):
             # 送信元のサーバーと文書の読み込み時のパスを、候補の返却値とは独立に記録する。
