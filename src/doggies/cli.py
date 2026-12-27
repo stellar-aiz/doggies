@@ -174,6 +174,22 @@ def project_group() -> None:
     """
 
 
+@project_group.command("log-dir")
+@click.argument("path")
+def project_log_dir(path: str) -> None:
+    """デスクトップで開く、案件別の端末内ログの場所を返す。"""
+    import json
+
+    from doggies.services.jsonl_envelope import envelope
+    from doggies.services.runlog_paths import project_logs
+
+    try:
+        directory = project_logs(Path(path))
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(envelope("project_log_dir", {"path": str(directory)})))
+
+
 @project_group.command("list")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 def project_list_cmd(json_output: bool) -> None:
@@ -2227,9 +2243,9 @@ def doctor_env(json_output: bool, language: str) -> None:
 def doctor_shepherd(dir: str, limit: int, backend_name: str) -> None:
     """直近の RunLog を LLM に読ませ、shepherd listen / join の挙動を診断する。
 
-    `.doggies/logs/shepherd/` の直近 run（summary.json / events.jsonl）を読み、
+    `~/.doggies/logs/projects/<案件キー>/shepherd/` の直近 run（summary.json / events.jsonl）を読み、
     黙った失敗・音声が取れない・会議に入れない等の問題と原因・対処を報告する。
-    `.doggies/logs/tool/`（plugin の host 道具の呼び出し。#2441 / #2451）の直近 run も同じ診断に含める。
+    `~/.doggies/logs/projects/<案件キー>/tool/`（plugin の host 道具の呼び出し）の直近 run も同じ診断に含める。
     read-only（何も変更・実行しない）。
     """
     import sys as _sys

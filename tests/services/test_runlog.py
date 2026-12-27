@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from doggies.paths import LOGS_DIR
+from doggies.services.runlog_paths import project_logs
 from doggies.services import build_identity
 from doggies.services import runlog as runlog_module
 from doggies.services.runlog import HANDOFF_ENV, RunLog, current_runlog, merge_handoffs, record_or_handoff
@@ -27,7 +27,7 @@ def test_directory_layout_is_dog_and_timestamp(tmp_path: Path) -> None:
     started = datetime(2026, 4, 22, 10, 15, 23)
     runlog = RunLog(cwd=tmp_path, dog="husky", run_kind="task-42", started_at=started)
 
-    expected = tmp_path / LOGS_DIR / "husky" / "20260422-101523-task-42"
+    expected = project_logs(tmp_path) / "husky" / "20260422-101523-task-42"
     assert runlog.dir == expected
     assert runlog.events_path == expected / "events.jsonl"
     assert runlog.summary_path == expected / "summary.json"
@@ -466,9 +466,9 @@ def test_symlinked_logs_dir_refuses_the_whole_run(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     project = tmp_path / "project"
-    (project / LOGS_DIR).mkdir(parents=True)
-    (project / LOGS_DIR / "tool").symlink_to(outside)
-    with pytest.warns(UserWarning, match="symlink"):
+    (project_logs(project)).mkdir(parents=True)
+    (project_logs(project) / "tool").symlink_to(outside)
+    with pytest.warns(UserWarning, match="リンク"):
         log = RunLog(cwd=project, dog="tool", run_kind="x")
         log._claim_dir()
     with pytest.warns(UserWarning):
@@ -486,7 +486,7 @@ def test_writes_follow_the_claimed_dir_fd_not_the_path(tmp_path: Path) -> None:
     project.mkdir()
     with RunLog(cwd=project, dog="tool", run_kind="x") as log:
         real_dir = log.dir.resolve()
-        dog_dir = project / LOGS_DIR / "tool"
+        dog_dir = project_logs(project) / "tool"
         moved = tmp_path / "moved"
         dog_dir.rename(moved)
         dog_dir.symlink_to(outside)
@@ -520,7 +520,7 @@ def test_writes_after_exit_still_refuse_a_swapped_dir(tmp_path: Path) -> None:
     project.mkdir()
     with RunLog(cwd=project, dog="tool", run_kind="x") as log:
         pass
-    dog_dir = project / LOGS_DIR / "tool"
+    dog_dir = project_logs(project) / "tool"
     dog_dir.rename(tmp_path / "moved")
     dog_dir.symlink_to(outside)
     with pytest.warns(UserWarning):
@@ -538,8 +538,8 @@ def test_windows_junction_in_the_chain_refuses_the_run(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     project = tmp_path / "project"
-    (project / LOGS_DIR).mkdir(parents=True)
-    winapi.CreateJunction(str(outside), str(project / LOGS_DIR / "tool"))
+    (project_logs(project)).mkdir(parents=True)
+    winapi.CreateJunction(str(outside), str(project_logs(project) / "tool"))
     with pytest.warns(UserWarning):
         log = RunLog(cwd=project, dog="tool", run_kind="x")
         log._claim_dir()
@@ -556,7 +556,7 @@ def test_windows_run_dir_is_held_while_open(tmp_path: Path) -> None:
     with RunLog(cwd=project, dog="tool", run_kind="x") as log:
         log.event_sync("hello", stage="t")
         with pytest.raises(OSError):
-            (project / LOGS_DIR / "tool").rename(tmp_path / "moved")
+            (project_logs(project) / "tool").rename(tmp_path / "moved")
     assert "hello" in (log.dir / "events.jsonl").read_text(encoding="utf-8")
     assert json.loads((log.dir / "summary.json").read_text(encoding="utf-8"))["status"] == "completed"
 

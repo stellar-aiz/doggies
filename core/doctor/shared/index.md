@@ -63,7 +63,7 @@ value は指定位置の原文または保存値。採否は前後の記述・�
 
 ### 診断
 
-`.doggies/logs/index/<実行ID>/events.jsonl` の `index_completed` に操作名・返却量・行数、
+`<案件ログ>/index/<実行ID>/events.jsonl` の `index_completed` に操作名・返却量・行数、
 `index_refused` に操作名と理由がある。失敗時は同じ実行の `summary.json` も確認する。
 SQL 本文、入力値、検索結果をログに残さない。
 

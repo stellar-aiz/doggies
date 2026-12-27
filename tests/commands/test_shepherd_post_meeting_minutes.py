@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import post_meeting
 
 
@@ -124,7 +125,7 @@ def test_run_post_meeting_minutes_generates_md_and_writes_sidecar(tmp_path, monk
     assert payload["summary_text"] == "・予算を承認"
     # 親が子の RunLog を辿れるよう、子の run_id が返る（#2985 AC-1）。
     run_id = json.loads((session_dir / ".post-meeting-minutes-run.json").read_text(encoding="utf-8"))["run_id"]
-    assert (tmp_path / ".doggies/logs/shepherd" / run_id / "events.jsonl").is_file()
+    assert (project_logs(tmp_path) / "shepherd" / run_id / "events.jsonl").is_file()
     assert run_id.endswith("-post-meeting-minutes")
 
 
@@ -338,7 +339,7 @@ def test_confined_post_meeting_minutes_survives_orphaned_manifest(tmp_path, monk
 
     assert rc == 0
     assert (project / ".doggies/sessions" / ts / ".post-meeting-result.json").is_file()
-    events = [e["event"] for e in read_runlog_events(next((project / ".doggies/logs/shepherd").iterdir()))]
+    events = [e["event"] for e in read_runlog_events(next((project_logs(project) / "shepherd").iterdir()))]
     assert "run_failed" not in events  # 起動直後に死んでいない（#1565 の症状の否定）
     assert events[-1] == "post_meeting_minutes_end"
 
@@ -431,7 +432,7 @@ def test_child_fails_loudly_when_both_turns_disconnect(tmp_path, monkeypatch):
     assert "stream disconnected" in sidecar["error_message"]
     assert "minutes_rel" not in sidecar  # 「議事録済み」にはしない（regenerate の対象に残す）
     # RunLog も failed（events を遡らず summary.json だけで真因に届く）
-    runlog_dir = next((project / ".doggies/logs/shepherd").iterdir())
+    runlog_dir = next((project_logs(project) / "shepherd").iterdir())
     summary = json.loads((runlog_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "failed"
     assert summary["failed_reasons"][0]["reason"] == "post_meeting_minutes_failed"

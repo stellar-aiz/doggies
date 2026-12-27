@@ -1,7 +1,7 @@
 """``doggies doctor shepherd`` コマンド実装。
 
 「shepherd listen / join がうまく動かない」という申告のトラブルシュートを楽にするため、
-その端末に残った RunLog（`.doggies/logs/shepherd/`）を **LLM エージェントに読ませて
+その端末に残った RunLog（`~/.doggies/logs/projects/<案件キー>/shepherd/`）を **LLM エージェントに読ませて
 診断させる** one-shot コマンド。ハードコードのルール判定ではなく、`shepherd lead` と同じ
 ``resolve(spec, ctx) → async with backend as be: be.turn(prompt)`` のワンショット LLM
 パターンで Claude（または codex）を起動する。
@@ -40,22 +40,17 @@ from doggies.commands.shepherd.doctor_guides import GUIDE_ID, GuideReader
 from doggies.commands.shepherd.stages import SHEPHERD_DOCTOR, SHEPHERD_DOCTOR_GITHUB_ISSUE
 from doggies.domain.common.ports import EffortLevel, PermissionPolicy, TurnResult, current_effort_hint
 from doggies.domain.common.telemetry import record_turn_metrics
-from doggies.paths import LOGS_DIR
 from doggies.services.llm.factory import resolve
 from doggies.services.llm.ports import ExternalTool, InProcessTool, StageSpec
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_logs
+from doggies.services.runlog_reader import project_runs
 from doggies.services.swift_binaries import find_stale_swift_binaries
 
 console = Console(highlight=False)
 
-# cwd（= project）相対の shepherd ログ置き場。RunLog が書き出す ``LOGS_DIR/{dog}`` と同じ
-# path 契約を共有する（doctor はその読み手）。doctor 自身もここに run_kind="doctor" で残る。
-LOGS_REL = LOGS_DIR / "shepherd"
-# plugin の host 道具の呼び出し（``doggies tool <plugin>:<name>``、#2441 / #2451）の RunLog。語彙は
-# 共有の手引き（core/doctor/common.md）に揃っているが読み先が shepherd 固定だったので、ここも診断対象に含める（#2453）。
-TOOL_LOGS_REL = LOGS_DIR / "tool"
-# doctor が読む RunLog の置き場（cwd 相対）。件数の短絡と prompt の対象の両方がこの 1 つから出る。
-LOG_TARGETS: tuple[Path, ...] = (LOGS_REL, TOOL_LOGS_REL)
+# plugin の host 道具の呼び出し（#2453）も診断する。
+LOG_TARGETS = ("shepherd", "tool")
 SHARED_INDEX = DOCTOR_DIR / "common.md"
 _GUIDE_LINK = re.compile(rf"^[-] \[.*?\]\(({GUIDE_ID})\)$", re.MULTILINE)
 
@@ -118,12 +113,13 @@ class _DoctorStageContext:
 # ---------------------------------------------------------------------------
 
 
-def _build_prompt(limit: int, facts: str = "") -> str:
+def _build_prompt(project: Path, limit: int, facts: str = "") -> str:
     # 手順・索引・報告フォーマットは persona が正典。
     # runtime prompt は可変の入力（対象パスと件数）と起動だけを伝え、playbook を二重化しない。
+    logs = project_logs(project)
     prompt = (
         "shepherd の直近の挙動に問題が無かったかを診断してください。\n"
-        f"対象は cwd 相対の `{LOGS_REL}/` 配下（shepherd の run）と `{TOOL_LOGS_REL}/` 配下"
+        f"対象はこの端末の `{logs / 'shepherd'}/` 配下（shepherd の run）と `{logs / 'tool'}/` 配下"
         f"（plugin の host 道具の呼び出し）。それぞれ新しい順に直近 最大 {limit} 件の run。\n"
         "system prompt の手順・失敗シグネチャ表・報告フォーマットに従って診断してください。"
     )
@@ -170,7 +166,7 @@ def doctor_spec() -> StageSpec:
 async def _run(
     cwd: Path, *, backend_name: str, limit: int, spec: StageSpec, guides: GuideReader, facts: str = ""
 ) -> TurnResult:
-    return await _turn(cwd, spec, _build_prompt(limit, facts), backend_name=backend_name, guides=guides)
+    return await _turn(cwd, spec, _build_prompt(cwd, limit, facts), backend_name=backend_name, guides=guides)
 
 
 # ---------------------------------------------------------------------------
@@ -227,10 +223,11 @@ def _parse_issue(markdown: str, *, fallback_title: str) -> tuple[str, str]:
 
 async def _run_issue_stage(dir_path: Path, *, report: str, repo: str, backend_name: str) -> TurnResult:
     """stage2（read-only）: 診断 context を引き継いで Issue 本文を emit する。gh は叩かない。"""
+    logs = project_logs(dir_path)
     prompt = (
         "次の shepherd doctor 診断から、doggies 側の不具合 1 件の GitHub Issue 本文を組み立ててください。\n"
-        f"対象 repo: `{repo}`（起票は host が行う）。shepherd ログ: cwd 相対 `{LOGS_REL}/`、"
-        f"plugin の host 道具のログ: `{TOOL_LOGS_REL}/`。\n"
+        f"対象 repo: `{repo}`（起票は host が行う）。shepherd ログ: `{logs / 'shepherd'}/`、"
+        f"plugin の host 道具のログ: `{logs / 'tool'}/`。\n"
         "出力規約（1 行目を `# <title>` とし Issue markdown のみ）に従ってください。\n\n"
         "## 診断レポート\n"
         f"{report}"
@@ -310,12 +307,7 @@ def _warn_stale_swift_binaries() -> None:
 
 def _count_runs(dir_path: Path) -> int:
     """``LOG_TARGETS`` 配下の run ディレクトリの合計。``limit`` 件の選択は置き場ごとに LLM が行う。"""
-    total = 0
-    for rel in LOG_TARGETS:
-        logs_dir = dir_path / rel
-        if logs_dir.is_dir():
-            total += sum(1 for p in logs_dir.iterdir() if p.is_dir())
-    return total
+    return sum(1 for dog in LOG_TARGETS for _ in project_runs(dir_path, dog))
 
 
 def run_doctor(dir: str, *, backend_name: str = "claude", limit: int = 5) -> int:
@@ -335,7 +327,7 @@ def run_doctor(dir: str, *, backend_name: str = "claude", limit: int = 5) -> int
     run_count = _count_runs(dir_path)
     if run_count == 0:
         # LLM を起動する前に安価に短絡する（ログが無ければ診断対象が無い）。
-        console.print(f"[yellow]{LOGS_REL}/ にも {TOOL_LOGS_REL}/ にも実行ログがありません。[/]")
+        console.print("[yellow]この端末に対象案件の shepherd・tool の実行ログがありません。[/]")
         console.print(
             "まだ `doggies shepherd listen` / `doggies shepherd join` / `doggies tool <plugin>:<name>` を"
             "実行していない可能性があります。"

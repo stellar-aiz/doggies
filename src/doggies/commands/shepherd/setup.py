@@ -383,7 +383,7 @@ def run_setup(
     # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#68
     from doggies.services.runlog import RunLog
 
-    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-model-move") as own:
+    with RunLog(cwd=Path.home(), local_only=True, dog="shepherd", run_kind="setup-model-move") as own:
         own.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
         _move_legacy_models(keys, _runlog_recorder(own))
         code = _run_setup(_build_assets(), only=only, json_output=json_output, runlog=own)

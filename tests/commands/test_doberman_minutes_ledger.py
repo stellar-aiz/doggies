@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import digest, minutes_ledger
 from doggies.utils.object_id import new_id
@@ -44,7 +45,7 @@ def _sniff(project: Path) -> dict:
 
 
 def _events(project: Path, kind: str) -> list[dict]:
-    runs = sorted((project / ".doggies/logs/doberman").glob(f"*-{kind}*"))
+    runs = sorted((project_logs(project) / "doberman").glob(f"*-{kind}*"))
     return [json.loads(line) for line in (runs[-1] / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 

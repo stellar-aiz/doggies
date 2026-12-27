@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd.event_handlers import _dispatch
 from doggies.commands.shepherd.listen import _create_session_dir
 from doggies.commands.shepherd.post_meeting import _drain_post_meeting_events
@@ -630,7 +631,7 @@ class TestPostMeetingGateObservability:
 
         return [
             json.loads(line)
-            for path in sorted((tmp_path / ".doggies" / "logs").rglob("events.jsonl"))
+            for path in sorted((project_logs(tmp_path)).rglob("events.jsonl"))
             for line in path.read_text(encoding="utf-8").splitlines()
         ]
 

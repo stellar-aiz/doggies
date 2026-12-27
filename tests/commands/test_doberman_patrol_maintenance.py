@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, patrol, stages
 from doggies.commands import project_maintenance
@@ -164,7 +165,7 @@ def _plan(project: Path, target: str) -> dict:
 
 
 def _events(project: Path) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 

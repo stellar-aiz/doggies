@@ -5,7 +5,7 @@ dog プロセスを ``bwrap``（unprivileged user namespace）配下で走らせ
 **allowlist** モデル（docker と同じ「物理的に存在しない」保証。seatbelt の denylist モデルは
 踏襲しない）。
 
-- bind 集合: project(rw) + doggies 自身のランタイム（``sys.executable`` の install root。
+- bind 集合: project(rw) + 自案件の実行ログ(rw) + doggies 自身のランタイム（``sys.executable`` の install root。
   ``claude_agent_sdk/_bundled/claude`` 含む, ro）+ 実行に必要な最小限のシステムパス（bwrap/Flatpak
   標準イディオム: ``/usr`` ro-bind + merged-usr symlink + ``/proc`` ``/dev`` + DNS/TLS 用の
   ``/etc`` 選択 bind）+ session tmp(rw)。tenant tree・資格情報 dir は一切 bind しないため、
@@ -178,6 +178,7 @@ class _BindRoot(NamedTuple):
 
     root: Path
     writable: bool
+    mask_hardlinks: bool = False
 
 
 def _bind_roots(
@@ -263,9 +264,10 @@ def _bind_roots(
         # 揃えるためで、tool root にその制約は無い。
         if tool_root.is_dir():
             roots.append(_BindRoot(tool_root.resolve(), False))
-    # 唯一の rw。epic #935 の不変則が書き込みを許す 2 つ（project と per-run の session tmp）。
-    roots.append(_BindRoot(project, True))
+    roots.append(_BindRoot(project, True, mask_hardlinks=True))
     roots.append(_BindRoot(session_tmp, True))
+    for root in confinement.project_log_roots(project, home=home):
+        roots.append(_BindRoot(root, True, mask_hardlinks=True))
     for bind_root in bind_roots:
         if bind_root.is_dir():
             roots.append(_BindRoot(bind_root.resolve(), True))
@@ -347,7 +349,7 @@ def _hardlink_mask_args(project: Path) -> list[str]:
     hardlink を作れない（実測: ``os.link`` が ``PermissionError errno=1``）ので、成立するのは
     「実行中に外部ツールが張る」場合に限られる。macOS は SBPL が動的評価なのでこの差が無い。
 
-    走査は project 配下のみで、symlink は辿らない（``followlinks=False``）。symlink 経由の脱出は
+    走査は指定した project または実行ログ配下のみで、symlink は辿らない（``followlinks=False``）。symlink 経由の脱出は
     sandbox が解決先で判定するため別途塞がれている（canary #14）。走査コストは線形で、実測では
     21,245 ファイルが 77ms だった。
     """
@@ -395,13 +397,15 @@ def confinement_args(
     （#1518 / #1733）。
     """
     args = [bwrap_bin, *_base_system_args()]
-    for root, writable in _bind_roots(
+    roots = _bind_roots(
         project, session_tmp, backend_name=backend_name, home=home, tool_roots=tool_roots, bind_roots=bind_roots
-    ):
-        args += ["--bind" if writable else "--ro-bind", str(root), str(root)]
-    # **project の bind より後**に置く（bwrap は引数順にマウントを積むので、先に置くと
-    # project の bind に上書きされて mask が消える）。
-    args += _hardlink_mask_args(project)
+    )
+    for entry in roots:
+        args += ["--bind" if entry.writable else "--ro-bind", str(entry.root), str(entry.root)]
+    # 後続の bind で mask が消えないように、全マウントの後で適用する。
+    for entry in roots:
+        if entry.mask_hardlinks:
+            args += _hardlink_mask_args(entry.root)
     args += [
         "--chdir",
         str(project),

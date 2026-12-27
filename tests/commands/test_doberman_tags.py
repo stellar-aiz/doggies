@@ -15,6 +15,7 @@ import pytest
 from tests import doberman_index
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, doctor, minutes_tags, work_tags
 from doggies.domain.common.object_types import bundled_object_types
@@ -83,7 +84,7 @@ _rows = doberman_index.rows
 
 def _events(project: Path, name: str) -> list[dict]:
     found = []
-    for path in sorted((project / ".doggies").rglob("events.jsonl")):
+    for path in sorted(project_logs(project).rglob("events.jsonl")):
         for line in path.read_text(encoding="utf-8").splitlines():
             record = json.loads(line)
             if record.get("event") == name:
@@ -183,7 +184,7 @@ def test_a_copied_work_gets_a_new_id_and_the_original_keeps_it(tmp_path: Path, m
     assert len(_rows(tmp_path, "work")) == 2
     # 付け直しは目次の段の中で、目次を書く前に済んでいる
     [run] = [
-        path for path in (tmp_path / ".doggies").rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
+        path for path in project_logs(tmp_path).rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
     ]
     names = [json.loads(line)["event"] for line in run.read_text(encoding="utf-8").splitlines()]
     assert names.index("work_tag_id_reissued") < names.index("work_index_written")
@@ -538,7 +539,7 @@ def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path
     shutil.rmtree(tmp_path / _DATA / "資料")
     _patrol(tmp_path, monkeypatch, "data")
     names = set()
-    for path in (tmp_path / ".doggies/logs").rglob("events.jsonl"):
+    for path in (project_logs(tmp_path)).rglob("events.jsonl"):
         names |= {json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()}
     for expected in ("minutes_tagged", "work_tag_id_reissued", "work_tag_id_duplicate", "work_index_link_broken",
                      "data_folders_tagged", "data_folders_state_written", "data_folders_state_removed",

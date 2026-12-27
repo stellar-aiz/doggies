@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from doggies.commands.shepherd.listen_ipc import (
     watch_stop_sentinel,
 )
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE
+from doggies.services.runlog_paths import project_logs
 
 from .conftest import FakeConfinedWorker, read_runlog_events, write_worker_runlog
 
@@ -634,6 +637,8 @@ def test_confined_listen_worker_survives_orphaned_manifest(tmp_path, monkeypatch
     project = tmp_path / "project"
     (project / ".doggies/sessions/20260101-120000").mkdir(parents=True)
 
+    project_logs(project).mkdir(parents=True)  # 本番の host が子の起動前に用意する領域
+
     async def _fake_worker(*_a, **_k):
         runlog = current_runlog()
         assert runlog is not None
@@ -644,7 +649,7 @@ def test_confined_listen_worker_survives_orphaned_manifest(tmp_path, monkeypatch
     rc = listen.run_listen_worker(str(project), session_ts="20260101-120000")
 
     assert rc == 0
-    runlog_dir = next((project / ".doggies/logs/shepherd").iterdir())
+    runlog_dir = next((project_logs(project) / "shepherd").iterdir())
     events = [e["event"] for e in read_runlog_events(runlog_dir)]
     assert events == ["listen_worker_start", "listen_worker_probe"]  # 1 行で終わらない
 
@@ -873,7 +878,7 @@ def test_run_listen_flushes_failed_and_exits_when_audio_never_ran(tmp_path, monk
         listen.run_listen(str(tmp_path))
     assert ei.value.code == 1
 
-    summaries = list((tmp_path / ".doggies" / "logs" / "shepherd").glob("*/summary.json"))
+    summaries = list((project_logs(tmp_path) / "shepherd").glob("*/summary.json"))
     assert summaries, "summary.json が書かれていない"
     data = json.loads(summaries[0].read_text(encoding="utf-8"))
     assert data["status"] == "failed"  # ← 従来は "completed" に化けていた（#929）
@@ -892,7 +897,7 @@ def test_run_listen_flushes_completed_when_audio_ran(tmp_path, monkeypatch):
 
     listen.run_listen(str(tmp_path))  # SystemExit は上がらない
 
-    summaries = list((tmp_path / ".doggies" / "logs" / "shepherd").glob("*/summary.json"))
+    summaries = list((project_logs(tmp_path) / "shepherd").glob("*/summary.json"))
     assert summaries, "summary.json が書かれていない"
     data = json.loads(summaries[0].read_text(encoding="utf-8"))
     assert data["status"] == "completed"
@@ -1390,7 +1395,7 @@ def test_read_worker_cost_matches_session_ts_and_sums_turns(tmp_path):
     """[AC-4] session_ts が一致する worker run だけを読み、per-turn の ``cost_usd`` を合算する。 # [LOGIC]"""
     run_id = write_worker_runlog(tmp_path, "20260906-130549", [0.5, 0.028])
     # 別セッションの worker run は数えない（同じ logs dir に並ぶ）。
-    other = tmp_path / ".doggies/logs/shepherd/29991231-235959-listen-worker"
+    other = project_logs(tmp_path) / "shepherd/29991231-235959-listen-worker"
     other.mkdir(parents=True)
     (other / "events.jsonl").write_text(
         json.dumps({"event": "listen_worker_start", "payload": {"session_ts": "other"}})
@@ -1403,6 +1408,27 @@ def test_read_worker_cost_matches_session_ts_and_sums_turns(tmp_path):
 
     assert cost == listen.WorkerCost(run_id=run_id, cost_usd=0.528, turn_count=2)
     assert listen._read_worker_cost(tmp_path, "unknown-session") is None
+
+
+def test_worker_cost_survives_forced_exit(tmp_path):
+    """強制終了で summary を閉じられなくても、端末に書いた行だけから費用を集計する。"""
+    code = """
+import os
+from pathlib import Path
+from doggies.services.runlog import RunLog
+
+with RunLog(cwd=Path.cwd(), dog="shepherd", run_kind="listen-worker") as log:
+    log.event_sync("listen_worker_start", session_ts="20260906-130549")
+    log.event_sync("turn_metrics", cost_usd=0.528)
+    print(log.run_id, flush=True)
+    os._exit(7)
+"""
+    child = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert child.returncode == 7, child.stderr
+    assert listen._read_worker_cost(tmp_path, "20260906-130549") == listen.WorkerCost(
+        run_id=child.stdout.strip(), cost_usd=0.528, turn_count=1
+    )
+    assert not (tmp_path / ".doggies/logs").exists()
 
 
 async def _run_broker_with_worker_cost(
@@ -1551,7 +1577,7 @@ def test_run_listen_failure_shows_message_on_console_and_wire(tmp_path, monkeypa
     assert any("$0.53" in line for line in printed)
     listen_failed = [
         e
-        for e in read_runlog_events(next((tmp_path / ".doggies/logs/shepherd").glob("*-listen")))
+        for e in read_runlog_events(next((project_logs(tmp_path) / "shepherd").glob("*-listen")))
         if e["event"] == "listen_failed"
     ]
     assert "$0.53" in listen_failed[0]["payload"]["error"]

@@ -1546,7 +1546,10 @@ class ClaudeBackend:
         dog, stage = self._split_spec_name(spec.name)
         extra_args = dict(ctx.extra_args() or {})
         if "debug-file" not in extra_args:
-            extra_args["debug-file"] = str(debug_log_path(Path(ctx.cwd())))
+            try:
+                extra_args["debug-file"] = str(debug_log_path(Path(ctx.cwd())))
+            except OSError as exc:
+                warnings.warn(f"デバッグログを保存できません: {exc}", stacklevel=2)
         resume_id = getattr(ctx, "resume_session_id", lambda: extra_args.get("resume"))()
         requested_id = getattr(ctx, "requested_session_id", lambda: None)()
         if resume_id:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import listen
 from doggies.services import confinement
 
@@ -50,7 +51,7 @@ def test_missing_long_lived_token_is_recorded_in_the_runlog(tmp_path, monkeypatc
     """事後診断が ``events.jsonl`` だけで「予告は出ていた」に届く（値そのものは載せない）。"""
     _run(tmp_path, monkeypatch, claude_auth=False)
 
-    (events_path,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-listen/events.jsonl")
+    (events_path,) = (project_logs(tmp_path) / "shepherd").glob("*-listen/events.jsonl")
     records = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     # sounddevice 未導入予告（#1937）も同じ "preflight_warning" 語彙を使うため key で絞る。
     warned = [

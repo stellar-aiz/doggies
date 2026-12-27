@@ -42,10 +42,11 @@ const RULE_TEXT: Record<number, [string, string]> = {
   1: ["合成済みの録音（audio.wav）があります", "なし"],
   2: ["議事録ができています", "文字起こしをやり直すとき、最初からになります"],
   3: ["議事録ができて30日以上経っています", "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）"],
-  4: ["30日以上前の実行で、新しい20件に入りません", "doctor が遡れる履歴"],
+  4: ["この端末で30日以上前に実行し、直近20件に含まれないログです", "doctor が遡れる履歴"],
   5: ["30日以上使っていない会話の会話用フォルダです", "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）"],
   // 6 は旧目次（移行を確認したときだけ CLI が出す）。
   7: ["30日以上前の録音です（議事録が無い、文字起こしが空、または合成済みの録音がそろっていません）", "この会議の録音（文字起こしも無ければ、議事録を作れなくなります）"],
+  8: ["案件内に残る30日以上前の旧実行ログです", "共有先全員の旧実行ログ（同期でできた複製を含みます）"],
 }
 
 /** 画面が出す規則の番号。調べ終えるまで、どの規則も「調査中」として見出しだけ出す。 */
@@ -63,6 +64,8 @@ const REASON_LABELS: Record<string, string> = {
   unexpected_entry_type: "ファイルとフォルダの種類が変わっていたため",
   session_busy: "その会議を処理中のため",
   session_lock_unavailable: "会議のロックを確かめられなかったため",
+  run_active: "実行中のため",
+  summary_unreadable: "実行状態を確認できないため",
   within_newest: "新しい 20 件に入ったため",
   path_not_allowed: "削除してよい場所ではないため",
   conversation_busy: "その会話を使っているため",
@@ -103,7 +106,7 @@ function candidateLabel(item: Labelled): string {
   }
   const parts = item.path.split("/")
   const [parent, name] = parts.slice(-2)
-  if (item.rule === 4) return uiT("実行ログ {{dog}} · {{date}}", { dog: parent, date: stampText(name) })
+  if (item.rule === 4 || item.rule === 8) return uiT("実行ログ {{dog}} · {{date}}", { dog: parent, date: stampText(name) })
   return uiT("会議 {{date}} · {{name}}", { date: stampText(parent), name })
 }
 

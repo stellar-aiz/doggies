@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import pinned_files
 from doggies.cli import cli
 from tests import doberman_index
@@ -74,7 +75,7 @@ def _patrol(project: Path, *args: str) -> tuple[int, dict]:
 
 
 def _events(project: Path) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
@@ -251,7 +252,7 @@ def test_issue35_generated_files_are_minutes(project, mark):
     assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/20261001_目次.md"} <= mismatched
     kept = [e["payload"] for e in _events(project) if e["event"] == "minutes_bury_kept"]
     assert {"path": "INDEX.md", "reason": "undated"} in [{k: p[k] for k in ("path", "reason")} for p in kept]
-    logs = "".join(p.read_text(encoding="utf-8") for p in (project / ".doggies/logs").rglob("events.jsonl"))
+    logs = "".join(p.read_text(encoding="utf-8") for p in (project_logs(project)).rglob("events.jsonl"))
     assert '"generated"' not in logs and "generated_skipped" not in logs
 
 

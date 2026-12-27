@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli, doberman
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, work_tags
 from tests.commands.test_doberman_patrol_maintenance import _DATA, _MINUTES, _layout, _minutes_text, _write_store
@@ -73,7 +74,7 @@ def _sniff(project: Path, *args: str) -> dict:
 
 
 def _sniff_runs(project: Path) -> list[Path]:
-    return sorted((project / ".doggies/logs/doberman").glob("*-sniff*"))
+    return sorted((project_logs(project) / "doberman").glob("*-sniff*"))
 
 
 def _with_works_and_meeting(project: Path) -> None:
@@ -419,7 +420,7 @@ def test_proposal_status_only_reads_context_and_ledger(project, monkeypatch):
     assert envelope["payload"]["key_context"]["total"] == 0
     assert envelope["payload"]["waiting"] is None
     assert _snapshot(project) == before
-    (run,) = (project / ".doggies/logs/doberman").glob("*-context-proposal-status*")
+    (run,) = (project_logs(project) / "doberman").glob("*-context-proposal-status*")
     assert doctor.inspect_run(project, run)["run_kind"] == "context-proposal-status"
 
 

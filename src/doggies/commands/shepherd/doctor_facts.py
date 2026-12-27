@@ -18,7 +18,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from doggies.paths import LOGS_DIR
+from doggies.paths import is_link
+from doggies.services.runlog_paths import project_logs
+from doggies.services.runlog_reader import project_runs
 
 #: 会議後の処理の run とみなす event（どれか 1 つでもあれば集計の対象）。
 _POST_MEETING_EVENTS = frozenset(
@@ -100,6 +102,8 @@ def _epoch(value: object) -> float | None:
 
 
 def _read_run(run_dir: Path) -> RunFacts:
+    if is_link(run_dir / "summary.json") or is_link(run_dir / "events.jsonl"):
+        return RunFacts(run_dir.name, {}, [])
     summary: dict[str, Any] = {}
     try:
         loaded = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -123,11 +127,8 @@ def _read_run(run_dir: Path) -> RunFacts:
 
 def collect(project: Path, *, limit: int) -> list[RunFacts]:
     """project の shepherd の RunLog から、会議後の処理を含む run を新しい順に最大 ``limit`` 件。"""
-    logs = project / LOGS_DIR / "shepherd"
-    if not logs.is_dir():
-        return []
     found: list[RunFacts] = []
-    for run_dir in sorted((p for p in logs.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
+    for run_dir in sorted(project_runs(project, "shepherd"), key=lambda p: p.name, reverse=True):
         run = _read_run(run_dir)
         if any(e.get("event") in _POST_MEETING_EVENTS for e in run.events):
             found.append(run)
@@ -615,14 +616,24 @@ def runtime_lines(project: Path, run: RunFacts) -> list[str]:
     return lines
 
 
+def _recorded_run(project: Path, run_id: str) -> RunFacts | None:
+    """名前を検証済みの実行を直接たどる。実行一覧と同様にリンクを除く。"""
+    root = project_logs(project) / "shepherd"
+    run = root / run_id
+    events = run / "events.jsonl"
+    if is_link(root) or is_link(run) or is_link(events) or not events.is_file():
+        return None
+    return _read_run(run)
+
+
 def _unfinished_cause(project: Path, run_id: object) -> str:
     """印を残した run の結末から、終わらなかった理由の見当を書く（決め付けない）。"""
     if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
         return "どの run で始めたか分からない"
-    run_dir = project / LOGS_DIR / "shepherd" / run_id
-    if not (run_dir / "events.jsonl").is_file():
+    run = _recorded_run(project, run_id)
+    if run is None:
         return "始めた run の記録が無い"
-    if _read_run(run_dir).named("post_meeting_aborted"):
+    if run.named("post_meeting_aborted"):
         return "始めた run は利用者の中断で終わった（その手段で固まっていた可能性）"
     return "始めた run に中断の記録は無い（落ちたか、外から止められた可能性。その run の debug ログの末尾を見る）"
 
@@ -689,8 +700,7 @@ def minutes_child(project: Path, run: RunFacts) -> RunFacts | None:
     child_run_id = run.payload("post_meeting_minutes_child").get("child_run_id")
     if not isinstance(child_run_id, str) or not _CHILD_RUN_ID.fullmatch(child_run_id):
         return None
-    run_dir = project / LOGS_DIR / "shepherd" / child_run_id
-    return _read_run(run_dir) if (run_dir / "events.jsonl").is_file() else None
+    return _recorded_run(project, child_run_id)
 
 
 def parent_lines(run: RunFacts, applog: dict[str, Any] | None) -> list[str]:

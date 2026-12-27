@@ -251,7 +251,11 @@ def _run_restructure(dir_path: Path, *, only: tuple[str, ...], backend_name: str
 
 
 def run_remove(path: str, *, json_output: bool = False) -> int:
-    remove_project(path)  # 居なくても no-op（ファイルも作らない）
+    try:
+        remove_project(path)
+    except ProjectRegistryError as exc:
+        _emit_error(str(exc), json_output=json_output)
+        return 1
     _emit_projects(json_output=json_output)
     return 0
 

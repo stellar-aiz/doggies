@@ -15,9 +15,10 @@ from click.testing import CliRunner
 from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands import conversation_folders, saved_conversations, session_lock
-from doggies.commands.doberman import groom, records
+from doggies.commands.doberman import groom, groom_logs, records
 from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_logs
 
 from tests.commands.conversation_folder_fixtures import (
     doberman_conversation,
@@ -84,7 +85,7 @@ def _fixture(tmp_path: Path, now: datetime) -> tuple[Path, dict[str, str]]:
     _wav(g / "remote.wav")
     for dog in DOGS:
         for days in range(31, 56):
-            run = project / ".doggies/logs" / dog / f"{_ts(now, days)}-status"
+            run = project_logs(project) / dog / f"{_ts(now, days)}-status"
             run.mkdir(parents=True)
             (run / "summary.json").write_text(json.dumps({"status": "completed"}), encoding="utf-8")
     return project, ts
@@ -99,7 +100,7 @@ def _groom(project: Path, *only: str) -> tuple[int, dict]:
 
 
 def _summary(project: Path) -> dict:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-groom*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-groom*"))[-1]
     return json.loads((run / "summary.json").read_text(encoding="utf-8"))
 
 
@@ -115,7 +116,7 @@ def _files(project: Path) -> set[str]:
 
 
 def _events(project: Path) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-groom*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-groom*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
@@ -161,9 +162,9 @@ def test_patrol_groom_protects_originals_and_reports_partial_failure(tmp_path, m
     assert (sessions / ts["c"] / "audio.wav").exists()
     assert (sessions / ts["e"] / "onsite.wav").exists()
     assert not (sessions / ts["e"] / "remote.wav").exists()
-    assert len(list((project / ".doggies/logs/husky").iterdir())) == 20
+    assert len(list((project_logs(project) / "husky").iterdir())) == 20
     assert not exists(expired) and exists(recent)
-    path = next(project.glob(".doggies/logs/doberman/*-patrol-all/events.jsonl"))
+    path = next(project_logs(project).glob("doberman/*-patrol-all/events.jsonl"))
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     summary = next(e["payload"] for e in events if e["event"] == "groom_applied")
     assert summary["deleted"] > 0 and summary["failed"] == 1 and summary["freed_bytes"] > 0
@@ -325,6 +326,82 @@ def test_logs_keep_the_newest_20_per_dog(tmp_path):
         assert {i for i in _ids(payload, 4) if i.startswith(f"r4:{dog}:")} == expected
 
 
+def test_local_and_shared_runs_have_independent_retention(tmp_path):
+    """#540 同じ犬・同じ実行名でも保存先別に判定し、旧ログの連番も容量・削除に含める。"""
+    project = _project(tmp_path)
+    now = datetime(2026, 12, 28, 12)
+    history = project / ".doggies/chat/husky/history.jsonl"
+    history.parent.mkdir(parents=True)
+    history.write_text("{}")
+    local = project_logs(project) / "husky"
+    legacy = project / LOGS_DIR / "husky"
+    boundary = f"{_ts(now, 30)}-status"
+    recent = f"{_ts(now, 30, -1)}-status"
+    active = f"{_ts(now, 31)}-status"
+    for root in (local, legacy):
+        (root / boundary).mkdir(parents=True)
+        (root / recent).mkdir()
+        (root / active).mkdir()
+        (root / active / "summary.json").write_text('{"status":"running"}')
+    for i in range(19):
+        (local / f"{_ts(now, 29, i)}-status").mkdir()
+    (legacy / boundary / "events.jsonl").write_bytes(b"123")
+    (legacy / boundary / "events.jsonl 2.jsonl").write_bytes(b"12")
+    (legacy / "unrelated").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = f"{_ts(now, 32)}-status"
+    make_dir_link(legacy / link, outside)
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        candidates, excluded, failed = groom.scan(project, log=log, now=now)
+        assert not failed
+        ids = tuple(item["id"] for item in candidates)
+        assert ids == (f"r4:husky:{boundary}", f"r8:husky:{boundary}")
+        assert [item["size_bytes"] for item in candidates] == [0, 5]
+        assert {item["id"] for item in excluded if item["reason"] == "run_active"} == {
+            f"r4:husky:{active}",
+            f"r8:husky:{active}",
+        }
+        report = groom.apply(project, ids, log=log, now=now)
+        assert report["freed_bytes"] == 5 and len(report["deleted"]) == 2
+        forced = (*ids, f"r8:husky:{active}", f"r8:husky:{link}", f"r8:husky:{recent}")
+        retry = groom.apply(project, forced, log=log, now=now)
+        assert len(retry["kept"]) == len(forced)
+        assert not groom.scan(project, log=log, now=now)[0]
+    for root in (local, legacy):
+        assert not (root / boundary).exists()
+        assert (root / recent).is_dir() and (root / active).is_dir()
+    assert outside.is_dir() and (legacy / "unrelated").is_dir()
+    assert history.read_text() == "{}"
+
+
+def test_legacy_run_status_is_rechecked_before_deletion(tmp_path):
+    project = _project(tmp_path)
+    name = f"{_ts(datetime.now(), 32)}-status"
+    run = project / LOGS_DIR / "husky" / name
+    run.mkdir(parents=True)
+    ident = f"r8:husky:{name}"
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        assert [item["id"] for item in groom.scan(project, log=log)[0]] == [ident]
+        for text, reason in [('{"status":"running"}', "run_active"), ("{", "summary_unreadable")]:
+            (run / "summary.json").write_text(text)
+            report = groom.apply(project, (ident,), log=log)
+            assert report["kept"] == [{"id": ident, "rule": 8, "reason": reason}]
+            assert run.exists()
+
+
+def test_automatic_removes_legacy_runs_even_within_newest_twenty(tmp_path):
+    project = _project(tmp_path)
+    name = f"{_ts(datetime.now(), 31)}-status"
+    legacy = project / LOGS_DIR / "husky" / name
+    legacy.mkdir(parents=True)
+    local = project_logs(project) / "husky" / name
+    local.mkdir(parents=True)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+    assert local.is_dir() and not legacy.exists()
+
+
 def test_only_deletes_the_selected_recording(tmp_path):
     """AC-5"""
     project, ts = _fixture(tmp_path, datetime.now())
@@ -445,7 +522,7 @@ def test_ids_delete_without_a_prior_scan(tmp_path):
     assert [item["id"] for item in report["deleted"]] == list(deletable)
     assert {item["id"]: item["reason"] for item in report["kept"]} == refused
     assert not (project / f".doggies/sessions/{ts['a']}/audio.wav").exists()
-    assert not (project / f".doggies/logs/husky/{_ts(now, 55)}-status").exists()
+    assert not (project_logs(project) / f"husky/{_ts(now, 55)}-status").exists()
     assert (project / f".doggies/sessions/{ts['b']}/audio.wav").is_file()
     assert (busy / "audio.wav").is_file()
     # 無い会議の id ではロックを取らない（ロックファイルを残さない）。
@@ -471,7 +548,7 @@ def test_every_scanned_id_is_one_that_apply_accepts(tmp_path, monkeypatch):
 def test_a_scanned_id_that_apply_would_refuse_is_not_offered(tmp_path, monkeypatch):
     """Issue #350: 削除が受け取れない id は候補に出さず unrecognized_name で外す（進捗の行にも出さない）。"""
     project = _project(tmp_path)
-    bad = {"id": "r4:husky:not-a-run", "rule": 4, "path": ".doggies/logs/husky/not-a-run", "size_bytes": 1}
+    bad = {"id": "r4:husky:not-a-run", "rule": 4, "path": "husky/not-a-run", "size_bytes": 1}
     monkeypatch.setattr(groom, "_scan_logs", lambda *_args: ([bad], []))
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--progress"])
     assert result.exit_code == 0
@@ -558,8 +635,8 @@ def test_selected_folders_are_removed(tmp_path):
     assert code == 0
     assert {item["id"] for item in report["deleted"]} == {f"r2:{ts['a']}:transcription", run}
     assert not (project / f".doggies/sessions/{ts['a']}/transcription").exists()
-    assert not (project / f".doggies/logs/husky/{_ts(now, 55)}-status").exists()
-    assert (project / f".doggies/logs/husky/{_ts(now, 54)}-status").is_dir()
+    assert not (project_logs(project) / f"husky/{_ts(now, 55)}-status").exists()
+    assert (project_logs(project) / f"husky/{_ts(now, 54)}-status").is_dir()
 
 
 def test_linked_folder_is_never_followed(tmp_path):
@@ -1079,7 +1156,7 @@ def test_progress_streams_each_unit_then_the_final_result(tmp_path):
     by_unit = {line["payload"]["unit"]: line["payload"] for line in scanned}
     assert {unit: payload["rules"] for unit, payload in by_unit.items()} == {
         "sessions": [1, 2, 3, 7],
-        "logs": [4],
+        "logs": [4, 8],
         "conversations": [5],
     }
     streamed = [item for payload in by_unit.values() for item in payload["candidates"]]
@@ -1246,8 +1323,8 @@ def test_read_only_run_folder_and_subfolder_are_removed(tmp_path):
     """#39 AC-1: 読み取り専用の属性が付いた規則 4 の run フォルダとその下のフォルダも消え、サイズは中身の論理サイズ。"""
     project = _project(tmp_path)
     now = datetime.now()
-    logs = project / LOGS_DIR / "doberman"
-    for days in range(31, 31 + groom.KEEP_NEWEST_RUNS):  # 新しい 20 件は残るので、その外に置く
+    logs = project_logs(project) / "doberman"
+    for days in range(31, 31 + groom_logs.KEEP_NEWEST_RUNS):  # 新しい 20 件は残るので、その外に置く
         (logs / f"{_ts(now, days)}-status").mkdir(parents=True)
     run = logs / f"{_ts(now, 55)}-status"
     sub = run / "sub"
@@ -1316,7 +1393,8 @@ _NOW = datetime(2026, 12, 19, 20, 0, 0)
 
 
 def _run(project: Path, dog: str, name: str, size: int = 0) -> Path:
-    folder = project / ".doggies/logs" / dog / name
+    project.mkdir(exist_ok=True)
+    folder = project_logs(project) / dog / name
     folder.mkdir(parents=True)
     if size:
         (folder / "events.jsonl").write_bytes(b"x" * size)
@@ -1340,8 +1418,8 @@ def _bulk_project(tmp_path: Path, factor: int = 1) -> tuple[Path, list[str]]:
 
 
 def _count_listings(monkeypatch, project: Path) -> dict[str, int]:
-    """犬のフォルダ（``.doggies/logs/<dog>``）を全件列挙した回数。関数名に依らず列挙の入口で数える。"""
-    logs = (project / LOGS_DIR).resolve()
+    """犬のフォルダ（端末の実行ログ内）を全件列挙した回数。関数名に依らず列挙の入口で数える。"""
+    logs = (project_logs(project)).resolve()
     counts: dict[str, int] = {}
     real_listdir, real_scandir = os.listdir, os.scandir
 
@@ -1363,7 +1441,7 @@ def _count_listings(monkeypatch, project: Path) -> dict[str, int]:
 
 
 def _run_events(project: Path, log: RunLog) -> list[dict]:
-    text = (project / ".doggies/logs/doberman" / log.run_id / "events.jsonl").read_text(encoding="utf-8")
+    text = (project_logs(project) / "doberman" / log.run_id / "events.jsonl").read_text(encoding="utf-8")
     return [json.loads(line) for line in text.splitlines()]
 
 
@@ -1385,7 +1463,7 @@ def test_bulk_log_delete_lists_each_dog_once(tmp_path, monkeypatch, factor):
     assert counts == {dog: 1 for dog, _, _ in _BULK}
     assert report["logs_listed"] == len(_BULK)
     for dog, _, others in _BULK:
-        assert len(list((project / ".doggies/logs" / dog).iterdir())) == others + (1 if dog == "doberman" else 0)
+        assert len(list((project_logs(project) / dog).iterdir())) == others + (1 if dog == "doberman" else 0)
 
 
 def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
@@ -1398,7 +1476,7 @@ def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
     outside.mkdir()
     (outside / "keep.txt").write_text("外", encoding="utf-8")
     link = f"{_ts(_NOW, 40, 3)}-link"
-    make_dir_link(project / ".doggies/logs/husky" / link, outside)
+    make_dir_link(project_logs(project) / "husky" / link, outside)
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
         current = f"r4:doberman:{log.run_id}"
         ids = (
@@ -1424,7 +1502,7 @@ def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
     }
     assert [e["payload"]["id"] for e in events if e["event"] == "groom_deleted"] == deleted
     assert len([e for e in events if e["event"] == "groom_kept"]) == 4
-    husky = project / ".doggies/logs/husky"
+    husky = project_logs(project) / "husky"
     assert all((husky / name).is_dir() for name in (*newest, young, *old[3:]))
     assert (outside / "keep.txt").is_file()
 
@@ -1448,11 +1526,11 @@ def test_newest_removed_elsewhere_between_deletes_protects_the_next(tmp_path, mo
     project = tmp_path / "project"
     newest = [_run(project, "husky", f"{_ts(_NOW, 31, i)}-status").name for i in range(20)]
     first, second = (_run(project, "husky", f"{_ts(_NOW, 40, i)}-status").name for i in range(2))
-    _change_after_first_delete(monkeypatch, lambda: (project / ".doggies/logs/husky" / newest[5]).rmdir())
+    _change_after_first_delete(monkeypatch, lambda: (project_logs(project) / "husky" / newest[5]).rmdir())
     report = _apply(project, [f"r4:husky:{second}", f"r4:husky:{first}"])
     assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{second}"]
     assert report["kept"] == [{"id": f"r4:husky:{first}", "rule": 4, "reason": "within_newest"}]
-    assert (project / ".doggies/logs/husky" / first).is_dir()
+    assert (project_logs(project) / "husky" / first).is_dir()
     assert report["logs_listed"] == 2  # 初回と、上位が消えて言えなくなったときの 2 回
 
 
@@ -1465,7 +1543,7 @@ def test_target_turned_into_a_link_between_deletes_is_not_followed(tmp_path, mon
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("外", encoding="utf-8")
-    target = project / ".doggies/logs/husky" / second
+    target = project_logs(project) / "husky" / second
 
     def relink() -> None:
         target.rmdir()
@@ -1489,7 +1567,7 @@ def test_case_variant_id_never_slips_past_the_newest_20(tmp_path):
     report = _apply(project, [f"r4:husky:{older}", f"r4:husky:{variant}"])
     assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{older}"]
     assert report["kept"] == [{"id": f"r4:husky:{variant}", "rule": 4, "reason": "missing"}]
-    assert (project / ".doggies/logs/husky" / twentieth).is_dir()
+    assert (project_logs(project) / "husky" / twentieth).is_dir()
 
 
 def test_doctor_reads_how_many_times_logs_were_listed(tmp_path):

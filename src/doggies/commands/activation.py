@@ -61,7 +61,9 @@ def _print_text(result: dict) -> None:
 
 def run(source: Path | None = None, *, json_output: bool = False) -> int:
     """``source`` があれば読み込んでから、置き場を確かめて結果を出す。許諾が無ければ終了コード 1。"""
-    with RunLog(cwd=Path.home(), dog=RUNLOG_DOG, run_kind="import" if source is not None else "status") as log:
+    with RunLog(
+        cwd=Path.home(), local_only=True, dog=RUNLOG_DOG, run_kind="import" if source is not None else "status"
+    ) as log:
         imported = None
         if source is not None:
             imported = activation.import_file(source)

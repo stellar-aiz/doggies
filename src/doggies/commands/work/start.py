@@ -25,7 +25,7 @@
 キーのある古い形を含む）は 1 バイトも変えず、理由の名前を返す。ルーチンのタグ（定義の隣の ``TAG.md``）が無ければ
 ID を発行して書く。読んだ後に書き換えられていたら書かない（``tag_changed``）。
 
-RunLog は ``.doggies/logs/work/<時刻>-start/``。語彙は ``core/doctor/common.md``。
+RunLog は ``~/.doggies/logs/projects/<案件キー>/work/<時刻>-start/``。語彙は ``core/doctor/common.md``。
 """
 
 from __future__ import annotations

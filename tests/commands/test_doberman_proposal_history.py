@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import context_files, context_proposals
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.doctor import inspect_run
@@ -95,7 +96,7 @@ def test_retry_after_both_files_written_skips_and_logs(reflect: Reflect, monkeyp
         resumed = context_proposals.begin(project, "run-2")
         assert isinstance(resumed, dict) and resumed["outcome"] == "reflected"
     assert (project / _HISTORY).read_text().count(_ENTRY) == 1
-    report = inspect_run(project, next((project / ".doggies/logs/doberman").glob("*-patrol-all")))
+    report = inspect_run(project, next((project_logs(project) / "doberman").glob("*-patrol-all")))
     skipped = [e for e in report["events"] if e["event"] == "context_proposal_write_skipped"]
     assert skipped == [{"event": "context_proposal_write_skipped", "reason": "already_applied", "path": "charter.md"}]
     history = [e for e in report["events"] if e["event"] == "history_operation"]
@@ -154,7 +155,7 @@ def test_doctor_reads_staging_from_the_runlog(reflect: Reflect) -> None:
         tools.call("history", {"command": "append", "text": "x" * 8001})
         _propose(tools, _NEW)
         tools.call("history", {"command": "append", "text": _ENTRY})
-    run = next((project / ".doggies/logs/doberman").glob("*-patrol-all"))
+    run = next((project_logs(project) / "doberman").glob("*-patrol-all"))
     report = inspect_run(project, run)
     staged = [e for e in report["events"] if e["event"] == "context_proposal_history_staged"]
     assert [e["outcome"] for e in staged] == ["rejected", "staged"]
@@ -173,7 +174,7 @@ def test_legacy_draft_is_discarded_by_name_and_can_be_staged_again(reflect: Refl
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all"):
         assert _propose(tools, _NEW)["ok"]
         assert context_proposals.settle(project, key, selection)["outcome"] == "reflected"
-    run = next((project / ".doggies/logs/doberman").glob("*-patrol-all"))
+    run = next((project_logs(project) / "doberman").glob("*-patrol-all"))
     discarded = [e for e in inspect_run(project, run)["events"] if e["event"] == "context_proposal_draft_discarded"]
     assert discarded[0] | {"chat_key": key} == {
         "event": "context_proposal_draft_discarded",

@@ -20,6 +20,7 @@ import pytest
 from click.testing import CliRunner
 
 from doggies import cli as cli_module
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import conversation_screen as screen
 from doggies.commands.conversation_history import Opening
@@ -248,7 +249,7 @@ class TestChild:
         """AC-8（テストの分）: 画面の側の記録は Doberman の RunLog に、子の起動と終了の出来事が残る。"""
         async with harness(tmp_path) as (host, tui, log, calls):
             await until(lambda: not tui.starting)
-        assert log.dir.parent == tmp_path / ".doggies" / "logs" / "doberman"
+        assert log.dir.parent == project_logs(tmp_path) / "doberman"
         assert log.dir.name.endswith("-chat-interactive")
         names = [e["event"] for e in events(log)]
         assert {"chat_spawned", "chat_ready", "chat_exited"} <= set(names)

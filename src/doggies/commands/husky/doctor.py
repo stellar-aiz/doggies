@@ -22,6 +22,8 @@ from doggies.commands.husky.stages import HUSKY_CHAT
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_RESUME_STATE_MISSING
 from doggies.services.llm.runlog_bridge import COMPACTION_NUMBERS
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_log_location
+from doggies.services.runlog_reader import project_runs, read_run_file
 
 _PDF_RUN = re.compile(r"(\d{8}-\d{6})-markdown-to-pdf(?:-(\d+))?\Z")
 _CONSULTING_RUN = re.compile(r"(\d{8}-\d{6})-consulting-slides(?:-(\d+))?\Z")
@@ -67,14 +69,10 @@ _DIAGNOSTIC_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
 _FAILURE_REASON = re.compile(r"[a-z]+(?:_[a-z]+)+\Z")
 
 
-def read_log(project: Path, path: Path) -> str:
-    if not path.resolve().is_relative_to(project.resolve()):
-        raise ValueError("log_outside_project")
-    return path.read_text(encoding="utf-8")
-
-
 def read_events(project: Path, run: Path) -> list[dict]:
-    records = [json.loads(line) for line in read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    records = [
+        json.loads(line) for line in read_run_file(project, "husky", run / "events.jsonl").splitlines() if line.strip()
+    ]
     if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
         raise ValueError("husky_log_invalid_record")
     return records
@@ -756,7 +754,7 @@ def inspect_run(project: Path, run: Path) -> dict:
     report: dict = {"run": run.name}
     try:
         # Read summary first, so missing/corrupt events cannot erase a recorded failure.
-        report.update(_inspect_summary(json.loads(read_log(project, run / "summary.json"))))
+        report.update(_inspect_summary(json.loads(read_run_file(project, "husky", run / "summary.json"))))
         records = read_events(project, run)
         sections = (
             ("stops", _inspect_stops),
@@ -886,7 +884,7 @@ def _desktop_chat_step(project: Path, match: re.Match[str]) -> dict:
     runlog = re.search(r"(?:^| )runlog=([^ ]+)", body)
     if runlog:
         path = Path(runlog[1])
-        if path.parent == project / ".doggies/logs/husky" and re.fullmatch(
+        if path.parent == project_log_location(project) / "husky" and re.fullmatch(
             r"[0-9]{8}-[0-9]{6}-chat(?:-[0-9]+)?", path.name
         ):
             step["runlog"] = path.name
@@ -899,7 +897,7 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
     if not project.is_dir():
         raise ValueError("project_directory_missing")
     candidates = []
-    for run in (project / ".doggies/logs/husky").glob("*"):
+    for run in project_runs(project, "husky"):
         match = (
             _PDF_RUN.fullmatch(run.name)
             or _CONSULTING_RUN.fullmatch(run.name)
@@ -907,7 +905,7 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
             or _CHAT_RUN.fullmatch(run.name)
             or _RECORD_RUN.fullmatch(run.name)
         )
-        if match is not None and run.is_dir():
+        if match is not None:
             candidates.append(((match[1], int(match[2] or 1)), run))
     ordered = [run for _, run in sorted(candidates, reverse=True)]
     runs = ordered[:limit]

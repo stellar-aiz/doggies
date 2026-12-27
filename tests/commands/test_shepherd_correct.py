@@ -30,6 +30,7 @@ from typing import Literal
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import edit_turn
 from doggies.commands.shepherd import correct as correct_module
 from doggies.commands.shepherd import stages
@@ -149,7 +150,7 @@ def _run(
 
 def _runlog_records(tmp_path: Path) -> list[dict]:
     """当該 run の ``events.jsonl`` を読む（run は 1 実行 = 1 ディレクトリ）。"""
-    runlog_dirs = sorted((tmp_path / ".doggies" / "logs" / "shepherd").glob("*-correct"))
+    runlog_dirs = sorted((project_logs(tmp_path) / "shepherd").glob("*-correct"))
     assert len(runlog_dirs) == 1
     return [
         json.loads(line)
@@ -160,7 +161,7 @@ def _runlog_records(tmp_path: Path) -> list[dict]:
 
 def _runlog_summary(tmp_path: Path) -> dict:
     """当該 run の ``summary.json`` を読む（``mark_failed`` はイベントではなくここへ畳む）。"""
-    runlog_dirs = sorted((tmp_path / ".doggies" / "logs" / "shepherd").glob("*-correct"))
+    runlog_dirs = sorted((project_logs(tmp_path) / "shepherd").glob("*-correct"))
     assert len(runlog_dirs) == 1
     return json.loads((runlog_dirs[0] / "summary.json").read_text(encoding="utf-8"))
 

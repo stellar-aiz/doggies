@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 from openpyxl import Workbook
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import approval
 from doggies.commands.conversation_history import history_reldir
@@ -210,7 +211,7 @@ def test_ac5_limits(tmp_path, monkeypatch):
     monkeypatch.setattr(confinement, "reexec_confined", launch)
     assert "ai_limit" in invoke(secret, "--source", path.name, ok=False)
     assert not folder.exists() and not FOLDER.exists()
-    logs = list((tmp_path / ".doggies/logs/doberman").glob("*-index*"))
+    logs = list((project_logs(tmp_path) / "doberman").glob("*-index*"))
     reasons = [reason for log in logs for reason in doctor.inspect_run(tmp_path, log)["failures"]]
     assert {"input_limit", "ai_limit"} <= set(reasons)
     assert all(secret not in p.read_text(encoding="utf8") for log in logs for p in log.glob("*.json*"))

@@ -204,12 +204,14 @@ def test_project_handle_is_held_until_release(tmp_path, local):
 
 
 def test_child_grants_do_not_include_the_local_area(tmp_path, local):
-    """AC-6: 子の許可資源は project・会話の一時領域のままで、端末内のロックの置き場は増えない。"""
+    """AC-6: 子の許可資源は project・会話の一時領域・案件の実行ログに限り、端末内のロックの置き場は増えない。"""
     from doggies.services.confinement import windows_tool_gate
 
     project, session_tmp = _project(tmp_path), _project(tmp_path, "session-tmp")
     plan = windows_tool_gate.plan(project=project, session_tmp=session_tmp)
-    assert plan.write_roots == (project.resolve(), session_tmp.resolve())
+    from doggies.services.runlog_paths import project_logs
+
+    assert plan.write_roots == (project.resolve(), session_tmp.resolve(), project_logs(project).resolve())
     area = local.resolve()
     granted = [*plan.read_roots, *plan.write_roots]
     assert not any(root == area or area in root.parents for root in granted)

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import minutes_bury, stages, work_bury, work_tags
 from doggies.domain.common.ports import TurnResult
@@ -109,7 +110,7 @@ def _patrol(project: Path, fake: _Fake, monkeypatch, *args: str) -> tuple[int, d
 
 
 def _events_of(project: Path, kind: str) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob(f"*-{kind}*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob(f"*-{kind}*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
@@ -218,7 +219,7 @@ def test_material_is_bounded_and_instructions_in_it_are_not_followed(project, mo
 
 def test_doctor_reads_counts_and_names_without_values(project, monkeypatch):
     _patrol(project, _Fake(), monkeypatch)
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))[-1]
     assert '市場調査"' not in (run / "events.jsonl").read_text(encoding="utf-8").replace("3_Work/", "")
     result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
     report = json.loads(result.output)["runs"][0]
@@ -324,7 +325,7 @@ def test_host_moves_once_and_the_child_writes_the_tag_at_the_moved_place(project
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "work", "--json"])
     assert result.exit_code == 0
     payload = json.loads(child["output"].splitlines()[-1])["payload"]
-    host_run, child_run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))
+    host_run, child_run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))
     assert child["argv"][-2:] == ["--bury-run", host_run.name]
     assert payload["bury"]["moved"] == [{"kind": "work", "from": _LAST_MONTH, "to": _LAST_MONTH_PLACE}]
     assert payload["bury"]["host_run_id"] == host_run.name

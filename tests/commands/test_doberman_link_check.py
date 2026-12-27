@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies import paths
 from doggies.commands.doberman import data_scan, minutes_bury, work_bury, work_sources
@@ -137,7 +138,7 @@ def test_groom_keeps_an_unverifiable_folder_and_records_why(tmp_path, monkeypatc
 
     found = [
         (run, row)
-        for run in sorted((project / ".doggies/logs/doberman").glob("*-groom*"))
+        for run in sorted((project_logs(project) / "doberman").glob("*-groom*"))
         for row in _events(run)
         if row["event"] == "link_check_failed"
     ]

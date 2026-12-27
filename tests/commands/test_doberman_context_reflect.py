@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import context_files, context_proposals, context_reflect, digest
 from doggies.commands.doberman.context_mcp import REFLECT_TOOL_NAMES, DobermanTools, build_tools, external_tool
 from doggies.commands.doberman.doctor import inspect_run
@@ -79,9 +80,9 @@ def _run(project: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> tupl
         script(DobermanTools(project_dir, chat_key))
 
     monkeypatch.setattr(context_reflect, "_ask", ask)
-    before = set((project / ".doggies/logs/doberman").glob("*"))
+    before = set((project_logs(project) / "doberman").glob("*"))
     rc = context_reflect.run_child(str(project), backend_name="claude")
-    (run,) = set((project / ".doggies/logs/doberman").glob("*")) - before
+    (run,) = set((project_logs(project) / "doberman").glob("*")) - before
     events = [event for event in read_runlog_events(run) if event["event"].startswith("context_reflect")]
     return rc, events, prompts
 
@@ -256,7 +257,7 @@ def test_ac3_unreadable_document_is_not_treated_as_empty(tmp_path, monkeypatch, 
     assert _plan(tmp_path)["status"] == "none"
     assert context_reflect.run_child(str(tmp_path), backend_name="claude") == 0
     assert target.read_bytes() == before and outside.read_text(encoding="utf-8") == "対象外\n"
-    (run,) = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-due")
+    (run,) = (project_logs(tmp_path) / "doberman").glob("*-patrol-due")
     check = [e["payload"] for e in read_runlog_events(run) if e["event"] == "context_reflect_check"]
     assert check[-1]["status"] == "none" and check[-1]["reason"] == "unreadable"
 
@@ -650,7 +651,7 @@ def test_ac6_doctor_tells_the_outcomes_apart_without_the_text(tmp_path, monkeypa
 
     seen: list[tuple] = []
     reports = []
-    for run in sorted((tmp_path / ".doggies/logs/doberman").glob("*-patrol-all*")):
+    for run in sorted((project_logs(tmp_path) / "doberman").glob("*-patrol-all*")):
         report = inspect_run(tmp_path, run)
         reports.append(report)
         for event in report["events"]:
@@ -689,7 +690,7 @@ def test_ac6_conflict_is_reported_as_its_own_outcome(tmp_path, monkeypatch) -> N
 
     monkeypatch.setattr(context_proposals, "_apply", apply)
     rc, events, _ = _run(tmp_path, staged_then_created_by_hand, monkeypatch)
-    (run,) = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-all*")
+    (run,) = (project_logs(tmp_path) / "doberman").glob("*-patrol-all*")
     report = inspect_run(tmp_path, run)
     finished = [e for e in report["events"] if e["event"] == "context_reflect_finished"]
     assert finished[0]["outcome"] == "conflict" and not report["failures"]

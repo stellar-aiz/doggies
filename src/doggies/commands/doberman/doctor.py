@@ -27,17 +27,16 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
-容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
-規則6 は旧目次。旧版利用終了の未確認・原本との差・未移行は groom_excluded / groom_kept の reason で判別する。
-規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、最後に使った日時（``last_used``）、
-フォルダの名前（``path``）を出す。会話は一覧と同じ発言のある会話で数え、30 日経っていない・フォルダが無い会話は
-``groom_conversations_scanned`` の件数、読めない会話は ``groom_excluded`` と ``chat_unreadable`` で出す（Issue #412）。
-``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。規則 7 は古い録音。
-候補の走査は単位（``sessions`` は規則 1〜3・7、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
-（#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
-``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
-ほかの単位の候補は出す。一覧は保存せず、形に合わない id は ``path_not_allowed``（Issue #350）。以前の版だけが出す
-``groom_plan_save_failed``（#3455）と理由 ``plan_missing``・``plan_invalid``・``not_in_plan``・``plan_entry_mismatch``。
+容量の整理（groom）は候補の id、理由と合計サイズを出す。規則 6 は旧目次で、旧版利用終了・原本との差・未移行を
+groom_excluded / groom_kept の reason で判別する。規則 5 は会話用フォルダの dog、conversation、last_used、path を出す。
+発言のある会話のうち、30 日未満・フォルダなしは groom_conversations_scanned の件数、読めない会話は
+groom_excluded と chat_unreadable に出す。groom_applied の logs_listed は削除時に犬の全件を数えた回数。
+groom_logs_scanned の rule は 4 が端末内（直近 20 件を保護）、8 が案件内の旧ログ。ともに 30 日以上前が対象。
+実行中は run_active、状態を読めない場合は summary_unreadable で保護する。
+並行走査の単位は sessions（規則 1〜3 と古い録音の 7）、logs（4・8）、conversations（5）。
+groom_scanned は単位ごとの件数と elapsed_ms を出す。失敗は groom_scan_failed の unit と例外の型（reason）、
+groom_planned の failed_units に出し、ほかの単位の候補は出す。一覧は保存せず、形に合わない id は path_not_allowed。
+旧版のみ groom_plan_save_failed と理由 plan_missing・plan_invalid・not_in_plan・plan_entry_mismatch がある。
 作業の月・年フォルダへの移動（``patrol --target work``、#3308）は、議事録の移動と同じ形で、動かした・動かさなかった
 作業の元と先（project からの相対パス）と理由、移動先の年月を出す。理由 ``routine_definitions`` は、
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
@@ -178,6 +177,7 @@ from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_reader import project_runs, read_run_file
 
 # 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
 # 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
@@ -310,7 +310,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         False,
     ),
     "groom_excluded": (("id", "reason", "session", "dog", "run", "conversation"), ("rule",), ("path",), False),
-    "groom_logs_scanned": (("dog",), ("runs", "kept_newest", "kept_recent", "candidates"), (), False),
+    "groom_logs_scanned": (("dog",), ("rule", "runs", "kept_newest", "kept_recent", "candidates"), (), False),
     "groom_conversations_scanned": (
         ("dog",),
         ("conversations", "kept_recent", "no_folder", "candidates"),
@@ -641,14 +641,12 @@ _VOCABULARY["wire_line_unparsed"] = ((), ("length",), (), True)
 _VOCABULARY["wire_line_too_long"] = ((), (), (), True)
 
 
-def _read_log(project: Path, path: Path) -> str:
-    if not path.resolve().is_relative_to(project.resolve()):
-        raise ValueError("log_outside_project")
-    return path.read_text(encoding="utf-8")
-
-
 def _read_events(project: Path, run: Path) -> list[dict]:
-    records = [json.loads(line) for line in _read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    records = [
+        json.loads(line)
+        for line in read_run_file(project, "doberman", run / "events.jsonl").splitlines()
+        if line.strip()
+    ]
     if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
         raise ValueError("doberman_log_invalid_record")
     return records
@@ -782,7 +780,7 @@ def _number(value: object) -> int | float | list[int | float] | None:
 
 def _inspect_summary(run: Path, project: Path) -> dict:
     try:
-        summary = json.loads(_read_log(project, run / "summary.json"))
+        summary = json.loads(read_run_file(project, "doberman", run / "summary.json"))
     except FileNotFoundError:
         return {"result": "interrupted", "evidence": "summary_missing"}
     if not isinstance(summary, dict):
@@ -1026,9 +1024,9 @@ def inspect_run(project: Path, run: Path) -> dict:
 
 def _recent_reports(project: Path, limit: int) -> list[dict]:
     candidates = []
-    for run in (project / ".doggies/logs/doberman").glob("*"):
+    for run in project_runs(project, "doberman"):
         match = _RUN.fullmatch(run.name)
-        if match is not None and run.is_dir():
+        if match is not None:
             candidates.append(((match[1], int(match[3] or 1)), run))
     report = []
     timed_kinds: set[str] = set()
@@ -1089,7 +1087,8 @@ def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
         return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
     try:
         # 同じ会話を後から開いた実行は RunLog から探す。会話の記録に実行の名前を残さない（Issue #412）
-        later = (e for o in run.parent.glob("*-chat*") if o.name > run.name for e in _load_events(project, o)[0] or ())
+        chats = (o for o in project_runs(project, "doberman") if "-chat" in o.name and o.name > run.name)
+        later = (e for o in chats for e in _load_events(project, o)[0] or ())
         if any(e.get("event") == "chat_started" and e["payload"].get("chat_key") == key for e in later):
             return {"result": "interrupted", "evidence": "newer_chat_run"}
         with acquire_session_lock(project, key, dog="doberman"):

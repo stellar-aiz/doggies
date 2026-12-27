@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import post_meeting, recordings
 from doggies.domain.shepherd import events as ev
 from doggies.services import confinement
@@ -53,7 +54,7 @@ def _run(project: Path, steps: tuple[str, ...], *, session_ts: str = SESSION_TS,
 
 
 def _runlog_events(project: Path) -> list[dict]:
-    runlog_dir = next((project / ".doggies" / "logs" / "shepherd").glob("*-post-meeting-extras"))
+    runlog_dir = next((project_logs(project) / "shepherd").glob("*-post-meeting-extras"))
     lines = (runlog_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines if line]
 

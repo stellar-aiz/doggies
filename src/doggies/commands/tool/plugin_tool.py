@@ -48,7 +48,7 @@ from doggies.services.runlog import RunLog
 #: 封筒の版（``request.json`` / ``result.json`` の ``version``）。
 ENVELOPE_VERSION = 1
 
-#: RunLog の ``dog``（``{project}/.doggies/logs/tool/``）と events の ``stage``。
+#: RunLog の ``dog``（``~/.doggies/logs/projects/<案件キー>/tool/``）と events の ``stage``。
 TOOL = "tool"
 
 #: plugin 名・道具名として受け付ける形。RunLog の dir 名（``{plugin}-{tool}``）に入るので、path の区切りや ``..`` を

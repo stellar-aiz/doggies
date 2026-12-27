@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.services.project_registry import DEFAULT_ORG_ID, add_project, org_storage_dir
 from tests.services import fake_connector
@@ -173,7 +174,7 @@ def test_connector_test_sends_only_to_the_named_connector(project, tmp_path, fla
     assert call["request"]["operation"] == "test"
     assert call["request"]["args"] == {"post": post}
     assert call["request"]["settings"]["token"] == "s3cret-token"
-    logs = list((project / ".doggies" / "logs" / "connector").glob("*-test-beta/events.jsonl"))
+    logs = list((project_logs(project) / "connector").glob("*-test-beta/events.jsonl"))
     assert len(logs) == 1
     text = logs[0].read_text()
     assert "connector_test" in text and "connector_call" in text and "s3cret-token" not in text
@@ -307,7 +308,7 @@ def _setup(project: Path, *, to_org: bool = False, ask_all: bool = False) -> int
 
 
 def _setup_record(project: Path) -> dict[str, Any]:
-    (log,) = (project / ".doggies" / "logs" / "connector").glob("*-setup-beta/events.jsonl")
+    (log,) = (project_logs(project) / "connector").glob("*-setup-beta/events.jsonl")
     events = [json.loads(line) for line in log.read_text().splitlines()]
     return next(e["payload"] for e in events if e["event"] == "connector_setup")
 
@@ -336,7 +337,7 @@ def test_setup_asks_only_missing_items_and_saves_token_to_user_layer(project, tm
         {"key": "project.connectors.beta.channel", "layer": "project"},
         {"key": "connectors.beta.token", "layer": "user"},
     ]
-    log_dir = next((project / ".doggies" / "logs" / "connector").glob("*-setup-beta"))
+    log_dir = next((project_logs(project) / "connector").glob("*-setup-beta"))
     assert all("xoxb-user-token-4321" not in p.read_text() for p in log_dir.rglob("*") if p.is_file())
     assert "connector_call" in (log_dir / "events.jsonl").read_text()  # 疎通確認も同じ RunLog
 
@@ -498,7 +499,7 @@ def _login_connector(home: Path) -> Path:
 
 
 def _meet_record(project: Path) -> dict[str, Any]:
-    (log,) = (project / ".doggies" / "logs" / "connector").glob("*-setup-meet/events.jsonl")
+    (log,) = (project_logs(project) / "connector").glob("*-setup-meet/events.jsonl")
     events = [json.loads(line) for line in log.read_text().splitlines()]
     return next(e["payload"] for e in events if e["event"] == "connector_setup")
 

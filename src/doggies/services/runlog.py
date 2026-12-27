@@ -2,7 +2,7 @@
 
 Each command execution (husky chat / shepherd listen / ...)
 owns one ``RunLog`` directory under
-``.doggies/logs/{dog}/{YYYYMMDD-HHmmss}-{run_kind}/`` containing:
+``~/.doggies/logs/projects/{project_key}/{dog}/{YYYYMMDD-HHmmss}-{run_kind}/`` containing:
 
   - ``events.jsonl``    — time-ordered structured events (1 JSON per line)
   - ``summary.json``    — start/end timestamps, final status, the ``build``
@@ -265,7 +265,7 @@ def current_runlog() -> "RunLog | None":
 class RunLog:
     """One command execution's structured log directory.
 
-    Construct with ``cwd`` (the project root where ``.doggies/logs/`` lives),
+    Construct with ``cwd`` (the project root),
     ``dog`` (e.g. ``"husky"``), and ``run_kind`` (e.g. ``"task-42"`` or
     ``"listen"``). Use as a context manager so entry/exit are recorded in
     ``summary.json`` and the ``ContextVar`` is set/reset correctly.
@@ -281,6 +281,8 @@ class RunLog:
     dog: str
     run_kind: str
     started_at: datetime = field(default_factory=datetime.now)
+    local_only: bool = field(default=False, kw_only=True)
+    _root: Path = field(init=False, repr=False)
     _summary_accum: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _cv_token: Token | None = field(default=None, init=False, repr=False)
@@ -314,6 +316,9 @@ class RunLog:
     def __post_init__(self) -> None:
         _check_name("dog", self.dog)
         _check_name("run_kind", self.run_kind)
+        from doggies.services.runlog_paths import project_log_location
+
+        self._root = Path.home() / LOGS_DIR if self.local_only else project_log_location(self.cwd)
 
     @property
     def run_id(self) -> str:
@@ -324,7 +329,7 @@ class RunLog:
 
     @property
     def dir(self) -> Path:
-        return self.cwd / LOGS_DIR / self.dog / self.run_id
+        return self._root / self.dog / self.run_id
 
     @property
     def events_path(self) -> Path:
@@ -355,6 +360,8 @@ class RunLog:
     def debug_path(self) -> Path:
         """SDK の ``debug-file``。record scope が ``debug_name`` を持てばそのファイル（turn ごと）。"""
         scope = _scope.get()
+        if self._refused is not None:
+            raise OSError("実行ログの保存先を利用できません")
         return self.dir / scope.debug_name if scope is not None and scope.debug_name else self.claude_debug_path
 
     def redact_value(self, value: Any) -> Any:
@@ -510,6 +517,8 @@ class RunLog:
         payload = self.redact_value(payload)
         try:
             self.ensure_dir()
+            if self._refused is not None:
+                return
             tmp = self.summary_path.with_suffix(".json.tmp")
             # 一時名は O_EXCL で新しく作る（犬が先に置いた symlink を辿らない。#2461）。前回の落ちた run の
             # 残りがあれば消してから。replace は symlink そのものを置き換えるので summary.json 側は安全。
@@ -593,14 +602,22 @@ class RunLog:
         ``run_id`` は秒の精度なので、同じ verb を 1 秒以内に 2 回起動すると同じディレクトリに書かれていた。
         ``mkdir(exist_ok=False)`` はプロセスをまたいで原子的なので、作れなかったら通し番号を進める。
 
-        project は犬が書ける場所なので、``.doggies`` → ``logs`` → ``logs/{dog}`` を 1 段ずつ **fd で掴みながら**
+        ログの配下は犬が書ける場所なので、犬と実行のディレクトリを 1 段ずつ **fd で掴みながら**
         作り（``mkdir`` と ``open(O_DIRECTORY | O_NOFOLLOW)`` を同じ親 fd に相対で行う）、symlink なら辿らずに
         この run の書き込みを全部やめる。Windows は ``CreateFileW(OPEN_REPARSE_POINT)`` の handle を段ごとに持つ
         （``_pin_windows``）。どちらも無い OS では path で同じ順に作り、lstat の検査だけ。
         """
         self._claimed = True
         try:
-            self.cwd.mkdir(parents=True, exist_ok=True)
+            if not self.local_only:
+                from doggies.services.runlog_paths import ensure_project_logs
+
+                if ensure_project_logs(self.cwd) != self._root:
+                    raise OSError("実行開始前に案件が移動しました")
+            else:
+                if paths.is_link(self._root.parent) or paths.is_link(self._root):
+                    raise OSError("ログの親がリンクです")
+                self._root.mkdir(parents=True, exist_ok=True)
             if _HAS_DIR_FD:
                 self._claim_dir_with_fd()
             elif _WINDOWS:
@@ -609,6 +626,7 @@ class RunLog:
                 self._claim_dir_with_paths()
         except OSError as exc:  # 書けない置き場でも run は止めない（本 module の原則）
             if self._refused is None:  # symlink の拒否は _refuse_dir が既に warning を出している
+                self._refused = str(exc)
                 warnings.warn(f"RunLog dir claim failed: {exc}", stacklevel=3)
 
     def _refuse_dir(self, path: Path) -> None:
@@ -619,17 +637,15 @@ class RunLog:
         self._dir_fd = self._walk_fd(create=True)
 
     def _walk_fd(self, *, create: bool) -> int:
-        """``cwd`` から run の dir まで、親の fd に相対で 1 段ずつ開いて run の dir の fd を返す。
+        """ログの起点から run の dir まで、親の fd に相対で 1 段ずつ開いて run の dir の fd を返す。
 
         ``create`` なら途中の dir を作り、run の dir は新しく作れた名前に決める（#2313 の通し番号）。途中が symlink
         （``O_NOFOLLOW`` で開けない）なら ``_refused`` にして ``OSError``。呼び手が fd を閉じる。
         """
-        fd = os.open(
-            self.cwd, os.O_RDONLY | _O_DIRECTORY
-        )  # project の root は利用者が選んだ path。ここだけは辿ってよい
+        fd = os.open(self._root, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
         try:
-            current = self.cwd
-            for part in self.dir.parent.relative_to(self.cwd).parts:
+            current = self._root
+            for part in self.dir.parent.relative_to(self._root).parts:
                 current = current / part
                 if create:
                     try:
@@ -661,8 +677,8 @@ class RunLog:
         return nfd
 
     def _claim_dir_with_paths(self) -> None:
-        current = self.cwd
-        for part in self.dir.parent.relative_to(self.cwd).parts:
+        current = self._root
+        for part in self.dir.parent.relative_to(self._root).parts:
             current = current / part
             if paths.is_link(current):
                 self._refuse_dir(current)
@@ -717,7 +733,7 @@ class RunLog:
             os.replace(src, dst)
 
     def _pin_windows(self, *, create: bool) -> list[int]:
-        """Windows: ``.doggies`` → ``logs`` → ``logs/{dog}`` → run の dir の handle を順に開いて持つ。
+        """Windows: ログの起点 → 犬 → run の dir の handle を順に開いて持つ。
 
         各段は ``mkdir``（あれば無視）→ ``CreateFileW(OPEN_REPARSE_POINT)`` で、reparse point なら ``_refused`` に
         して ``OSError``。持っている handle は ``FILE_SHARE_DELETE`` 無しなので、下の段を開く間に上の段を差し替え
@@ -725,8 +741,9 @@ class RunLog:
         """
         handles: list[int] = []
         try:
-            current = self.cwd
-            for part in self.dir.parent.relative_to(self.cwd).parts:
+            current = self._root
+            handles.append(self._open_windows_dir(current))
+            for part in self.dir.parent.relative_to(self._root).parts:
                 current = current / part
                 if create:
                     current.mkdir(exist_ok=True)

@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -97,12 +98,13 @@ from doggies.commands.doctor_env import (
     sounddevice_available,
 )
 from doggies.commands.doctor_env import snapshot as doctor_env_snapshot
-from doggies.paths import LOGS_DIR, SESSIONS_DIR, session_audio_path
+from doggies.paths import SESSIONS_DIR, is_link, session_audio_path
 from doggies.services import shepherd_session_manifest
 from doggies.services import confinement
 from doggies.services.notifications.resolve import NotificationPlan, resolve_notification_plan
 from doggies.services.llm.auth import LONG_LIVED_TOKEN_KEY, long_lived_token_warning
 from doggies.services.runlog import RunLog, current_runlog
+from doggies.services.runlog_reader import project_runs
 from doggies.services.swift_binaries import swift_binary_freshness
 
 log = logging.getLogger(__name__)
@@ -1072,14 +1074,19 @@ class WorkerCost:
 def _read_worker_cost(abs_dir: Path, session_ts: str, *, not_before: str = "") -> WorkerCost | None:
     """``session_ts`` を担当した ``listen-worker`` の RunLog を探し、``turn_metrics`` の費用を合算する（#1966）。
 
-    worker は project 配下に自分の RunLog を持つ（host とは別 run dir）。どの run dir かは
+    worker は端末内の案件別ログ領域に自分の RunLog を持つ（host とは別 run dir）。どの run dir かは
     ``listen_worker_start`` の ``session_ts`` で同定する。``summary.json`` ではなく ``events.jsonl`` を
     読むのは、kill 昇格で worker が flush 前に死んでも per-turn の ``cost_usd``（delta）は残るため。
     ``not_before`` は host run の開始 stamp で、それより古い run dir は読まない（worker は host より後に起動する）。
     """
-    for run_dir in sorted((abs_dir / LOGS_DIR / "shepherd").glob("*-listen-worker"), reverse=True):
+    workers = (
+        p for p in project_runs(abs_dir, "shepherd") if re.fullmatch(r"\d{8}-\d{6}-listen-worker(?:-\d+)?", p.name)
+    )
+    for run_dir in sorted(workers, reverse=True):
         if run_dir.name < not_before:
             break
+        if is_link(run_dir / "events.jsonl"):
+            continue
         try:
             records = [json.loads(line) for line in (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         except (OSError, ValueError):

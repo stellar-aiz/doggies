@@ -608,6 +608,17 @@ def gate_injected_dirs(
     return kept
 
 
+def project_log_roots(project: Path, *, home: Path | None = None) -> tuple[Path, ...]:
+    """自案件の実行ログだけを許可する。保存先の異常時も隔離を保って業務を続ける。"""
+    from doggies.services.runlog_paths import ensure_project_logs
+
+    try:
+        return (ensure_project_logs(project, home=home).resolve(strict=True),)
+    except OSError as exc:
+        log.warning("案件の実行ログ領域を許可できません: %s", exc)
+        return ()
+
+
 def is_confined() -> bool:
     """既に confined プロセスの中（``DOGGIES_IN_CONTAINER`` が立っている）か。"""
     return bool(os.environ.get(IN_CONTAINER_ENV))

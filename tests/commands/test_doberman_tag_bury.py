@@ -18,6 +18,7 @@ import pytest
 from tests import doberman_index
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, stages, work_tags
 from doggies.domain.common.ports import TurnResult
@@ -118,7 +119,7 @@ def _run(project: Path, verb: str, target: str, monkeypatch, fake: _Fake, *args:
 
 
 def _runs(project: Path, kind: str) -> list[Path]:
-    return sorted((project / ".doggies/logs/doberman").glob(f"*-{kind}*"))
+    return sorted((project_logs(project) / "doberman").glob(f"*-{kind}*"))
 
 
 def _events(project: Path, kind: str) -> list[dict]:

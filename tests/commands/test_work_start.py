@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.domain.common.object_types import bundled_object_types, check_object
 from doggies.domain.common.tags import read_tag
@@ -73,7 +74,7 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
 
 def _events(project: Path) -> list[dict]:
     rows = []
-    for path in sorted((project / ".doggies/logs/work").glob("*-start*/events.jsonl")):
+    for path in sorted((project_logs(project) / "work").glob("*-start*/events.jsonl")):
         rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     return rows
 
@@ -325,7 +326,7 @@ def test_vocabulary_is_in_the_shared_doctor_guide():
     """#3679 AC-13: 犬の名前を持たない道具の語彙は、共有の診断の手引きにある（憲章 5）。"""
     guide = (Path(__file__).resolve().parents[2] / "core/doctor/shared/work-start.md").read_text(encoding="utf-8")
     for word in (
-        ".doggies/logs/work/",
+        "<案件ログ>/work/",
         "work_start_decided",
         "work_start_refused",
         "needs_confirmation",

@@ -16,8 +16,6 @@ import pytest
 
 from doggies.assets import DOCTOR_DIR
 from doggies.commands.shepherd.doctor import (
-    LOGS_REL,
-    TOOL_LOGS_REL,
     _build_prompt,
     _DoctorStageContext,
     _extract_issue_title,
@@ -30,6 +28,7 @@ from doggies.commands.shepherd.doctor import (
 )
 from doggies.commands.shepherd.stages import SHEPHERD_DOCTOR, SHEPHERD_DOCTOR_GITHUB_ISSUE
 from doggies.domain.common.ports import TurnMetrics, TurnResult
+from doggies.services.runlog_paths import project_logs
 
 _MOD = "doggies.commands.shepherd.doctor"
 
@@ -74,10 +73,10 @@ class _CapturingConsole:
 
 
 class TestBuildPrompt:
-    def test_mentions_logs_path_and_limit(self):
-        p = _build_prompt(7)
-        assert str(LOGS_REL) in p
-        assert str(TOOL_LOGS_REL) in p  # plugin の host 道具の RunLog も対象（#2453）
+    def test_mentions_logs_path_and_limit(self, tmp_path):
+        p = _build_prompt(tmp_path, 7)
+        assert str(project_logs(tmp_path) / "shepherd") in p
+        assert str(project_logs(tmp_path) / "tool") in p  # plugin の host 道具の RunLog も対象（#2453）
         assert "7" in p
         # 手順・summary.json/events.jsonl 等の詳細は persona(doctor.md) が正典。
         # runtime prompt は path + 件数 + playbook への参照のみを持つ。
@@ -119,7 +118,8 @@ class TestRunDoctor:
         assert rc == 1
 
     def test_short_circuits_without_launching_when_no_logs(self, tmp_path):
-        """ログが無ければ LLM を起動せず安価に短絡する。"""
+        """旧ログしか無ければ LLM を起動せず短絡する。"""
+        (tmp_path / ".doggies/logs/shepherd/20260601-012021-listen").mkdir(parents=True)
         console = _CapturingConsole()
         with patch(f"{_MOD}.console", console), patch(f"{_MOD}._run", new=AsyncMock()) as run:
             rc = run_doctor(str(tmp_path))
@@ -129,7 +129,7 @@ class TestRunDoctor:
 
     def test_launches_when_only_tool_logs_exist(self, tmp_path):
         """[LOGIC] AC-1 / AC-2（#2453）: ``logs/tool/`` だけがあっても短絡せず、対象として LLM を起動する。"""
-        (tmp_path / TOOL_LOGS_REL / "20260601-012021-fx-echo").mkdir(parents=True)
+        (project_logs(tmp_path) / "tool" / "20260601-012021-fx-echo").mkdir(parents=True)
         fake = TurnResult(text="## doctor\n許可が無い", session_id="t", metrics=TurnMetrics())
         console = _CapturingConsole()
         with (
@@ -143,10 +143,11 @@ class TestRunDoctor:
         assert "直近 1 件" in console.text
 
     def test_run_count_spans_shepherd_and_tool_logs(self, tmp_path):
-        """[LOGIC] AC-1（#2453）: 件数の表示は両方の置き場の合計。"""
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
-        (tmp_path / TOOL_LOGS_REL / "20260601-012022-fx-echo").mkdir(parents=True)
-        (tmp_path / TOOL_LOGS_REL / "stray.txt").write_text("", encoding="utf-8")
+        """端末の両方の置き場を合計し、旧ログは数えない。"""
+        (tmp_path / ".doggies/logs/tool/20260601-012021-fx-echo").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "tool" / "20260601-012022-fx-echo").mkdir(parents=True)
+        (project_logs(tmp_path) / "tool" / "stray.txt").write_text("", encoding="utf-8")
         fake = TurnResult(text="ok", session_id="", metrics=TurnMetrics())
         console = _CapturingConsole()
         with (
@@ -157,7 +158,7 @@ class TestRunDoctor:
         assert "直近 2 件" in console.text
 
     def test_launches_agent_and_prints_diagnosis_when_logs_exist(self, tmp_path):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         fake = TurnResult(text="## shepherd doctor\n❌ 黙った失敗", session_id="t", metrics=TurnMetrics())
         console = _CapturingConsole()
         with (
@@ -170,7 +171,7 @@ class TestRunDoctor:
         assert "黙った失敗" in console.text
 
     def test_prints_session_id_and_resume_command_when_present(self, tmp_path):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         fake = TurnResult(
             text="診断完了", session_id="sess-abc", resume_command="claude --resume sess-abc", metrics=TurnMetrics()
         )
@@ -184,7 +185,7 @@ class TestRunDoctor:
         assert "claude --resume sess-abc" in console.text
 
     def test_prints_session_id_without_resume_command_when_resume_empty(self, tmp_path):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         fake = TurnResult(text="診断完了", session_id="sess-xyz", resume_command="", metrics=TurnMetrics())
         console = _CapturingConsole()
         with (
@@ -196,7 +197,7 @@ class TestRunDoctor:
         assert "→" not in console.text
 
     def test_omits_session_block_when_session_id_empty(self, tmp_path):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         fake = TurnResult(text="診断完了", session_id="", resume_command="", metrics=TurnMetrics())
         console = _CapturingConsole()
         with (
@@ -208,20 +209,20 @@ class TestRunDoctor:
 
     def test_records_runlog_summary(self, tmp_path):
         """RunLog(run_kind='doctor') が summary.json を残す。"""
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         fake = TurnResult(text="ok", session_id="t", metrics=TurnMetrics())
         with (
             patch(f"{_MOD}.console", _CapturingConsole()),
             patch(f"{_MOD}._run", new=AsyncMock(return_value=fake)),
         ):
             run_doctor(str(tmp_path))
-        doctor_runs = list((tmp_path / LOGS_REL).glob("*-doctor"))
+        doctor_runs = list((project_logs(tmp_path) / "shepherd").glob("*-doctor"))
         assert doctor_runs, "doctor の RunLog ディレクトリが作られていない"
         assert (doctor_runs[0] / "summary.json").exists()
 
     def test_stops_before_llm_when_shared_guide_is_missing(self, tmp_path, monkeypatch):
         """[LOGIC] #3355: 共有の手引きを読めなければ LLM を起動せず 1 で止め、理由を RunLog に名前で残す。"""
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         missing = tmp_path / "no-such-guide.md"
         monkeypatch.setattr(f"{_MOD}.SHARED_INDEX", missing)
         console = _CapturingConsole()
@@ -230,20 +231,22 @@ class TestRunDoctor:
         assert rc == 1
         run.assert_not_called()
         assert "診断の手引きを使えない" in console.text
-        summary = json.loads(next((tmp_path / LOGS_REL).glob("*-doctor")).joinpath("summary.json").read_text("utf-8"))
+        summary = json.loads(
+            next((project_logs(tmp_path) / "shepherd").glob("*-doctor")).joinpath("summary.json").read_text("utf-8")
+        )
         assert summary["status"] == "failed"
         assert summary["failed_reasons"] == [
             {"reason": "doctor_guide_unavailable", "path": str(missing), "error_type": "FileNotFoundError"}
         ]
 
     def test_stops_before_llm_when_an_indexed_section_is_missing(self, tmp_path, monkeypatch):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
         monkeypatch.setattr(f"{_MOD}.DOCTOR_DIR", tmp_path)
         with patch(f"{_MOD}.console", _CapturingConsole()), patch(f"{_MOD}._run", new=AsyncMock()) as run:
             assert run_doctor(str(tmp_path)) == 1
 
         run.assert_not_called()
-        summary_file = next((tmp_path / LOGS_REL).glob("*-doctor")) / "summary.json"
+        summary_file = next((project_logs(tmp_path) / "shepherd").glob("*-doctor")) / "summary.json"
         summary = json.loads(summary_file.read_text(encoding="utf-8"))
         failures = summary["failed_reasons"]
         assert len(failures) == 1
@@ -345,7 +348,7 @@ class TestSplitGuides:
         assert "共有の診断の手引き" not in SHEPHERD_DOCTOR_GITHUB_ISSUE.system_prompt
 
     def test_successful_guide_read_is_reported_and_logged(self, tmp_path):
-        (tmp_path / LOGS_REL / "20260601-012021-listen").mkdir(parents=True)
+        (project_logs(tmp_path) / "shepherd" / "20260601-012021-listen").mkdir(parents=True)
 
         async def run(cwd, *, backend_name, limit, spec, guides, facts):
             handler = guides.in_process_tool().handler
@@ -362,7 +365,7 @@ class TestSplitGuides:
         with patch(f"{_MOD}.console", console), patch(f"{_MOD}._run", new=run):
             assert run_doctor(str(tmp_path)) == 0
 
-        events_file = next((tmp_path / LOGS_REL).glob("*-doctor")) / "events.jsonl"
+        events_file = next((project_logs(tmp_path) / "shepherd").glob("*-doctor")) / "events.jsonl"
         events = [json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()]
         event = next(event for event in events if event["event"] == "doctor_guides_read")
         assert event["payload"] == {"guides": ["shepherd/audio.md"]}

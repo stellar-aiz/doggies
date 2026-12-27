@@ -21,7 +21,7 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 
 規則 6 の旧4目次は全員の移行確認を明示し、生成内容・原本・全公開版が一致した場合だけ。選択後も再照合する。
 
-対象はプロジェクトの中だけで、プロジェクトの外（一時フォルダを含む）は扱わない。例外は規則 5 の会話用フォルダで、
+プロジェクト外の対象は規則 4 の当該案件の端末内ログと規則 5 の会話用フォルダだけ。後者は
 プロジェクトの会話の履歴から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
 プロジェクトを逆算しないので、履歴の無いフォルダ・ほかのプロジェクトの会話のフォルダは候補にならない。
 会話は会話一覧と同じ 1 行（``saved_conversations.summary``）で読み、「最後に使った日時」は最後の発言の日時で数える。
@@ -40,7 +40,7 @@ Shepherd のコードは import せず、このファイルを自分で読む（
 - 処理中の会議（Shepherd のセッションロックを別の処理が持っている）は候補にしない。確かめるロックは犬に依らない
   ``commands/session_lock`` のもので、適用中はそのロックを持ったまま消す。動いている会話（会話のロックを別の処理が
   持っている）も同じく候補にせず、適用中はその会話のロックを持ったまま消す
-- 適用は規則 1〜4・7 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``Rule.shape``）に
+- 適用は規則 1〜4・7・8 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``Rule.shape``）に
   合い、組み立て直した id が一致し、会議の名前が日時として読め、条件を調べ直して通ったものだけを消す。形に合わない
   id は ``path_not_allowed`` で消さない。一度一覧に出た id かは確かめない（一覧に出ていなくても、形と条件を満たす
   ものはもともと消してよいもの）。規則 5 は id から会話を読み直して条件を調べ直し、識別子から引き直したフォルダが
@@ -82,7 +82,7 @@ import wave
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import click
@@ -90,15 +90,24 @@ from rich.console import Console
 
 from doggies.commands import conversation_folders, project_settings, saved_conversations, session_lock
 from doggies.commands.conversation_history import history_keys, history_name, history_reldir
-from doggies.commands.doberman import event_handlers, retired_pages
-from doggies.commands.doberman.groom_rules import CONVERSATION, OLD_RECORDING, RULES, SAFE, TS
+from doggies.commands.doberman import event_handlers, groom_logs, retired_pages
+from doggies.commands.doberman.groom_rules import (
+    CONVERSATION,
+    LEGACY_LOG,
+    LOCAL_LOG,
+    OLD_RECORDING,
+    RULES,
+    SAFE,
+    TS,
+    MIN_AGE,
+    stamp_from_name,
+)
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.session_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
 from doggies.services.runlog import RunLog
+from doggies.services.runlog_paths import project_logs
 
-MIN_AGE = timedelta(days=30)
-KEEP_NEWEST_RUNS = 20
 
 NOTICE = (
     "削除は元に戻せません。OneDrive などの同期フォルダでは、共有している全員から消えます。"
@@ -108,7 +117,6 @@ NOTICE = (
 _STAGE = "groom"
 _SESSION_NAME = re.compile(rf"{TS}\Z")
 _DOG_NAME = re.compile(rf"{SAFE}\Z")
-_RUN_NAME = re.compile(rf"({TS})-{SAFE}\Z")
 # パスを組み立てる規則の id。会議・犬・名前は ``:`` を含まない。番号と形は ``RULES`` で確かめる。
 _PATH_ID = re.compile(r"r([1-9]):([^:]+):([^:]+)\Z")
 # 規則 5 の id。候補は ``r5:{種別}:{会話の鍵}:{パスの形}``、会話ごとに外したものはパスの形を持たない。
@@ -186,14 +194,14 @@ def _where(item: dict) -> dict:
     if parsed is None:
         return {}
     rule, key, name = parsed
-    return {"dog": key, "run": name} if rule == 4 else {"session": key}
+    return {"dog": key, "run": name} if RULES[rule].unit == "logs" else {"session": key}
 
 
 def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | None]:
     """id を（規則, 場所を組み立てる部分）に読む。調査が出す id と削除が受け取る id はここだけで決める（Issue #350）。
 
-    部分は、規則 1〜4・7 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
-    ``(None, None)``、規則は読めても形に合わなければ部分は ``None``。規則 1〜4・7 は、組み立てたパスが ``Rule.shape`` に
+    部分は、規則 1〜4・7・8 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
+    ``(None, None)``、規則は読めても形に合わなければ部分は ``None``。規則 1〜4・7・8 は、パスが ``Rule.shape`` に
     合い、組み立て直すと同じ id になるものだけで、会議は日時として読める名前だけ。規則 5 は、いまある種別と
     このプロジェクトのパスの形だけ。
     """
@@ -214,20 +222,15 @@ def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | No
         return None, None
     rule, key, name = int(match[1]), match[2], match[3]
     formed = defined.shape.fullmatch(f"{_parent(rule, key).as_posix()}/{name}")
-    if formed is None or formed.groups() != (key, name) or (rule != 4 and _stamp(key) is None):
+    if formed is None or formed.groups() != (key, name) or (defined.unit != "logs" and stamp_from_name(key) is None):
         return rule, None
     return rule, (key, name)
 
 
 def _parent(rule: int, key: str) -> Path:
-    return (LOGS_DIR if rule == 4 else SESSIONS_DIR) / key
-
-
-def _stamp(name: str) -> datetime | None:
-    try:
-        return datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
-    except ValueError:
-        return None
+    if rule == LOCAL_LOG:
+        return Path(key)
+    return (LOGS_DIR if rule == LEGACY_LOG else SESSIONS_DIR) / key
 
 
 def _size(path: Path) -> int:
@@ -314,7 +317,7 @@ class _SessionChecks:
         if rule == 1:
             return self.mixed_audio
         if rule in (3, OLD_RECORDING):
-            stamp = _stamp(session.name)
+            stamp = stamp_from_name(session.name)
             if stamp is None or now - stamp < MIN_AGE:
                 return "too_recent"
         if rule == OLD_RECORDING:
@@ -324,34 +327,6 @@ class _SessionChecks:
         if rule == 3 and not self.transcript_present:
             return "transcript_empty"
         return None
-
-
-def _dog_runs(project: Path, dog: str, current: tuple[str, str]) -> list[str]:
-    """その犬の RunLog の名前を新しい順に。今回の実行自身・リンク・形の違うものは数えない。"""
-    root = project / LOGS_DIR / dog
-    names = [
-        entry.name
-        for entry in root.iterdir()
-        if _RUN_NAME.fullmatch(entry.name)
-        and (dog, entry.name) != current
-        and _live_run(entry)
-        and _stamp(entry.name) is not None
-    ]
-    return sorted(names, reverse=True)
-
-
-def _live_run(path: Path) -> bool:
-    """辿らずに見て、リンクではないフォルダか（数える実行ログの形）。"""
-    return not is_reparse_point(path) and path.is_dir()
-
-
-def _run_state(index: int, name: str, now: datetime) -> str | None:
-    if index < KEEP_NEWEST_RUNS:
-        return "within_newest"
-    stamp = _stamp(name)
-    if stamp is None or now - stamp < MIN_AGE:
-        return "too_recent"
-    return None
 
 
 def _session_busy(project: Path, ts: str) -> str | None:
@@ -401,7 +376,7 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
             continue
         if not session.is_dir():
             continue
-        if not _SESSION_NAME.fullmatch(session.name) or _stamp(session.name) is None:
+        if not _SESSION_NAME.fullmatch(session.name) or stamp_from_name(session.name) is None:
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
         found, skipped = _scan_session(project, session, now, archived)
@@ -440,13 +415,22 @@ def _scan_session(
 
 
 def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict], list[dict]]:
-    root = project / LOGS_DIR
+    local, skipped = _scan_runs(project_logs(project), LOCAL_LOG, now, log)
+    legacy, excluded = _scan_runs(project, LEGACY_LOG, now, log)
+    return local + legacy, skipped + excluded
+
+
+def _scan_runs(base: Path, rule: int, now: datetime, log: _Recorder) -> tuple[list[dict], list[dict]]:
+    root = base if rule == LOCAL_LOG else base / LOGS_DIR
+    if rule == LEGACY_LOG and groom_logs.legacy_linked(base):
+        return [], [{"path": LOGS_DIR.as_posix(), "reason": "linked_entry"}]
     candidates: list[dict] = []
     excluded: list[dict] = []
     if is_reparse_point(root) or not root.is_dir():
         return [], []
     for dog_dir in sorted(root.iterdir()):
-        rel = f"{LOGS_DIR.as_posix()}/{dog_dir.name}"
+        parent = _parent(rule, dog_dir.name)
+        rel = parent.as_posix()
         if is_reparse_point(dog_dir):
             excluded.append({"path": rel, "reason": "linked_entry"})
             continue
@@ -455,21 +439,26 @@ def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict]
         if not _DOG_NAME.fullmatch(dog_dir.name):
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
-        runs = _dog_runs(project, dog_dir.name, (log.dog, log.run_id))
+        runs = groom_logs.dog_runs(dog_dir, (log.dog, log.run_id))
         counts = {"within_newest": 0, "too_recent": 0}
         found = 0
         for index, name in enumerate(runs):
-            state = _run_state(index, name, now)
+            state = groom_logs.run_state(base, parent, name, now, index if rule == LOCAL_LOG else None)
             if state is None:
-                candidates.append(_candidate(project, 4, dog_dir.name, name))
+                candidates.append(_candidate(base, rule, dog_dir.name, name))
                 found += 1
-            else:
+            elif state in counts:
                 counts[state] += 1
+            else:
+                excluded.append(
+                    {"id": _ident(rule, dog_dir.name, name), "rule": rule, "path": f"{rel}/{name}", "reason": state}
+                )
         # 新しい 20 件・30 日未満で外したものは数が多いので、犬ごとの件数で残す。
         log.event_sync(
             "groom_logs_scanned",
             stage=_STAGE,
             dog=dog_dir.name,
+            rule=rule,
             runs=len(runs),
             kept_newest=counts["within_newest"],
             kept_recent=counts["too_recent"],
@@ -794,42 +783,9 @@ def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str
     return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **extra}
 
 
-class _RunRanks:
-    """規則 4 の適用の間だけ、犬ごとの RunLog の一覧を使い回す（Issue #353）。
-
-    一覧を対象ごとに取り直すと、同じ犬の古いログをまとめて消したときに確認の量が件数の 2 乗で増える。
-    保持した一覧は「消してよい」と言えるときだけ使う。保持した新しい 20 件が今も有効で、対象がその
-    20 件より後ろの実名なら、外で新しいログが増えても対象の順位は下がるだけなので、取り直さずに消せる。
-    言えなければ一覧を取り直して従来どおり判定する（残す理由は取り直した一覧で決める）。``listed`` は全件を
-    数えた回数で、``groom_applied`` に残す（犬の数より多ければ、外で上位が変わったか残す判定が続いた）。
-    """
-
-    def __init__(self, project: Path, current: tuple[str, str]) -> None:
-        self._project = project
-        self._current = current
-        self._runs: dict[str, list[str]] = {}
-        self.listed = 0
-
-    def state(self, dog: str, name: str, now: datetime) -> str | None:
-        """``_run_state`` と同じ答え（消してよければ ``None``、残すなら理由名）。"""
-        runs = self._runs.get(dog)
-        if runs is not None and self._beyond_newest(dog, runs, name, now):
-            return None
-        runs = _dog_runs(self._project, dog, self._current) if (self._project / LOGS_DIR / dog).is_dir() else []
-        self.listed += 1
-        self._runs[dog] = runs
-        return _run_state(runs.index(name), name, now) if name in runs else "missing"
-
-    def _beyond_newest(self, dog: str, runs: list[str], name: str, now: datetime) -> bool:
-        # 実名に完全一致で含まれることを見る（大文字小文字を区別しない FS で、実名と違う id を通さない）。
-        # 残すかどうかは調査と同じ _run_state だけが決める。ここで足すのは、保持した一覧がまだ正しいかの確認だけ。
-        if name not in runs or _run_state(runs.index(name), name, now) is not None:
-            return False
-        root = self._project / LOGS_DIR / dog
-        return all(_live_run(root / run) for run in (*runs[:KEEP_NEWEST_RUNS], name))
-
-
-def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks, confirmed: bool) -> tuple[str, dict]:
+def _apply_one(
+    project: Path, ident: str, now: datetime, ranks: groom_logs.RunRanks, confirmed: bool
+) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
     rule, target = _target(project, ident)
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
@@ -842,17 +798,18 @@ def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks, confi
     return _apply_local(project, entry, rule, target, now, ranks)
 
 
-def _apply_local(project: Path, entry: dict, rule: int, target: tuple[str, ...], now: datetime, ranks: _RunRanks):
+def _apply_local(
+    project: Path, entry: dict, rule: int, target: tuple[str, ...], now: datetime, ranks: groom_logs.RunRanks
+):
     key, name = target
     path = f"{_parent(rule, key).as_posix()}/{name}"
     try:
-        if rule == 4:
-            if is_reparse_point(project / LOGS_DIR / key):
-                return "kept", {**entry, "reason": "linked_entry"}
-            state = ranks.state(key, name, now)
+        if RULES[rule].unit == "logs":
+            base = project_logs(project) if rule == LOCAL_LOG else project
+            state = ranks.state(base, rule, _parent(rule, key), name, now)
             if state is not None:
                 return "kept", {**entry, "reason": state}
-            size = _delete(project, _parent(rule, key), name, directory=True)
+            size = _delete(base, _parent(rule, key), name, directory=True)
         else:
             # 無い会議のロックは取らない（取るとロックファイルが残る。ロックファイルは消さない仕様）。
             if not os.path.lexists(project / _parent(rule, key)):
@@ -876,7 +833,7 @@ def apply(
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
     events = {"deleted": "groom_deleted", "kept": "groom_kept", "failed": "groom_delete_failed"}
-    ranks = _RunRanks(project, (log.dog, log.run_id))
+    ranks = groom_logs.RunRanks((log.dog, log.run_id))
     for ident in dict.fromkeys(only):
         outcome, record = _apply_one(project, ident, now, ranks, confirmed)
         report[outcome].append(record)

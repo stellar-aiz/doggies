@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import listen
 from doggies.paths import user_config_dir
 
@@ -46,7 +47,7 @@ def test_missing_sounddevice_is_recorded_in_the_runlog(tmp_path, monkeypatch):
     """事後診断が ``events.jsonl`` だけで「予告は出ていた」に届く。"""
     _run(tmp_path, monkeypatch, sounddevice=False)
 
-    (events_path,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-listen/events.jsonl")
+    (events_path,) = (project_logs(tmp_path) / "shepherd").glob("*-listen/events.jsonl")
     records = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     warned = [r for r in records if r["event"] == "preflight_warning" and r["payload"]["key"] == "sounddevice"]
     assert len(warned) == 1
@@ -81,7 +82,7 @@ def _listen_start_payload(tmp_path, monkeypatch, *, listen_fn=None) -> dict:
 
     listen.run_listen(str(tmp_path))
 
-    (events_path,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-listen/events.jsonl")
+    (events_path,) = (project_logs(tmp_path) / "shepherd").glob("*-listen/events.jsonl")
     records = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     (start,) = [r for r in records if r["event"] == "listen_start"]
     return start["payload"]
@@ -101,7 +102,7 @@ def test_listen_start_has_no_advice_field(tmp_path, monkeypatch):
 
 
 def _runlog_records(tmp_path) -> list[dict]:
-    (events_path,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-listen/events.jsonl")
+    (events_path,) = (project_logs(tmp_path) / "shepherd").glob("*-listen/events.jsonl")
     return [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
@@ -167,7 +168,7 @@ def test_listen_start_redacts_join_url_passcode(tmp_path, monkeypatch):
     join_url = "https://teams.microsoft.com/meet/123456789012345?p=TESTPASSCODE"
     listen.run_listen(str(tmp_path), join_url=join_url)
 
-    (events_path,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-listen/events.jsonl")
+    (events_path,) = (project_logs(tmp_path) / "shepherd").glob("*-listen/events.jsonl")
     text = events_path.read_text(encoding="utf-8")
     assert "TESTPASSCODE" not in text
 

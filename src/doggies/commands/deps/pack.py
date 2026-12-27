@@ -117,7 +117,7 @@ def run_pack(pack: Path, *, json_output: bool = False) -> int:
     """
     pack = Path(os.path.abspath(pack))
     keys = shepherd_setup.resolve_model_keys()
-    with RunLog(cwd=Path.home(), dog=RUNLOG_DOG, run_kind=RUNLOG_KIND) as runlog:
+    with RunLog(cwd=Path.home(), local_only=True, dog=RUNLOG_DOG, run_kind=RUNLOG_KIND) as runlog:
         # ``plugins/`` を読めなくても、RunLog と ``setup_completed`` を残してから失敗で終わる（モデルは入れる）。
         plugins_error: str | None = None
         try:

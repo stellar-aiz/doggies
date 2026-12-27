@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.shepherd.post_meeting import PostMeetingResult, _broadcast_minutes
 
@@ -217,7 +218,7 @@ class TestSlackStepFailureEvent:
         assert "minutes_written" in names
         assert "post_meeting_failed" not in names
         assert names.count("post_meeting_step_failed") == 1
-        runlog_dir = next((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+        runlog_dir = next((project_logs(tmp_path) / "shepherd").iterdir())
         assert json.loads((runlog_dir / "summary.json").read_text(encoding="utf-8"))["status"] == "completed"
 
 
@@ -344,7 +345,7 @@ class TestPostMeetingConfinedFailurePropagation:
                     interactive=False,
                     wire_out=wire,
                 )
-        runlog_dir = next((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+        runlog_dir = next((project_logs(tmp_path) / "shepherd").iterdir())
         summary = json.loads((runlog_dir / "summary.json").read_text(encoding="utf-8"))
         return broadcast, wire.getvalue(), summary
 

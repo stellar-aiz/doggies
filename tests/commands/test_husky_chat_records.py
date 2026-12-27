@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands import conversation_history, saved_conversations
 from doggies.commands.husky import journal
 from doggies.services import confinement
@@ -59,7 +60,7 @@ def test_doctor_explains_delete_and_filters_desktop_content(tmp_path):
     ]
     # desktop は project を OS のパスの形で書く（Windows では C:\project）。
     project = Path("/project").absolute()
-    runlog = project / ".doggies" / "logs" / "husky" / "20261023-224119-chat"
+    runlog = project_logs(project) / "husky" / "20261023-224119-chat"
     (tmp_path / "doggies-desktop.log").write_text(
         f'conversation stdin dog=husky job_id={project}:row command="stop" ok=true\n'
         f"conversation state dog=husky job_id={project}:row connection=ready turn_status=ready chat_key=secret\n"

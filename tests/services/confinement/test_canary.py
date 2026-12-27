@@ -520,7 +520,11 @@ def _rt_24_husky_pdf_publishes(probe: canary.Probe, fx: ThreatFixture) -> None:
     assert report["font"] == "bundled_font", report
     assert [item["weight"] for item in report["font_checks"]] == [400, 700]
     assert (fx.project / report["output"]).read_bytes().startswith(b"%PDF")
-    assert (fx.project / report["runlog"] / "summary.json").is_file()
+    from doggies.services.runlog_paths import project_logs
+
+    run_dir = Path(report["runlog"])
+    assert run_dir.parent == project_logs(fx.project, home=fx.home) / "husky"
+    assert (run_dir / "summary.json").is_file()
     assert source.read_text() == original
     assert not list((fx.project / "outputs").glob(".markdown-pdf-*"))
 

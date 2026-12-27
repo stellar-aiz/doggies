@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, digest, minutes_tags, tagging, tags, work_tags
 from doggies.domain.common.ports import TurnResult
@@ -114,7 +115,7 @@ def _patrol(project: Path, target: str, fake: _Fake, monkeypatch, *args: str) ->
 
 
 def _events(project: Path) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
 

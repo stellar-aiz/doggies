@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.doberman import (
     bury,
@@ -204,7 +205,7 @@ def test_ac1_due_reasons(tmp_path, last, reason):
     code, payload = _invoke(tmp_path, "--due")
     assert code == 0
     assert (payload["reason"], payload["due"]) == (reason, reason in ("first", "changed", "resume"))
-    assert [p.name.split("-", 2)[-1] for p in (tmp_path / ".doggies/logs/doberman").iterdir()] == ["patrol-due"]
+    assert [p.name.split("-", 2)[-1] for p in (project_logs(tmp_path) / "doberman").iterdir()] == ["patrol-due"]
 
 
 def test_ac1_stopped_today_uses_the_local_date_across_offsets(tmp_path, monkeypatch):
@@ -236,7 +237,7 @@ def test_ac1_unreadable_ledger_is_first_and_named_in_the_log(tmp_path):
     (tmp_path / _LEDGER).parent.mkdir(parents=True)
     (tmp_path / _LEDGER).write_text("{", encoding="utf-8")
     assert _invoke(tmp_path, "--due")[1]["reason"] == "first"
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-patrol-due"))
+    run = next((project_logs(tmp_path) / "doberman").glob("*-patrol-due"))
     assert "patrol_ledger_unreadable" in (run / "events.jsonl").read_text(encoding="utf-8")
 
 
@@ -559,7 +560,7 @@ def test_modes_are_exclusive_and_refuse_manual_options(tmp_path, monkeypatch, ar
 
 def _events_named(project: Path, name: str) -> list[dict]:
     """host と子のすべての実行の、名前の合うイベントの payload。"""
-    runs = sorted((project / ".doggies/logs/doberman").glob("*/events.jsonl"))
+    runs = sorted((project_logs(project) / "doberman").glob("*/events.jsonl"))
     lines = [json.loads(line) for run in runs for line in run.read_text(encoding="utf-8").splitlines()]
     return [line["payload"] for line in lines if line["event"] == name]
 
@@ -873,9 +874,9 @@ def _check(project: Path) -> dict:
 
 def _due_events(project: Path) -> list[dict]:
     """``patrol_due_checked`` を実行の順に（同じ秒の実行は名前の末尾の番号で並ぶ）。"""
-    matches = [doctor._RUN.fullmatch(run.name) for run in (project / ".doggies/logs/doberman").iterdir()]
+    matches = [doctor._RUN.fullmatch(run.name) for run in (project_logs(project) / "doberman").iterdir()]
     found = sorted((m[1], int(m[3] or 1), m[0]) for m in matches if m is not None and m[2] == "patrol-due")
-    runs = [project / ".doggies/logs/doberman" / name for *_, name in found]
+    runs = [project_logs(project) / "doberman" / name for *_, name in found]
     return [
         json.loads(line)
         for run in runs
@@ -908,7 +909,7 @@ def test_223_ac1_missing_or_invalid_record_is_unchecked(tmp_path, monkeypatch, c
     assert check.pop("observation_id")
     assert check == {"format": 1, "checked_at": _NOW.isoformat(), "reason": "not_yet"}
     if document is not None:
-        logs = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-due*/events.jsonl")
+        logs = (project_logs(tmp_path) / "doberman").glob("*-patrol-due*/events.jsonl")
         assert any("patrol_check_unreadable" in log.read_text(encoding="utf-8") for log in logs)
 
 
@@ -1089,7 +1090,7 @@ def test_248_runlog_check_time_is_null_without_a_record(tmp_path, monkeypatch, c
 
 def _started(project: Path) -> list[dict]:
     """host の ``patrol_all_started`` の payload（実行の順）。"""
-    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"))
+    runs = sorted((project_logs(project) / "doberman").glob("*-patrol-all*"))
     events = [json.loads(line) for run in runs for line in (run / "events.jsonl").read_text("utf-8").splitlines()]
     return [e["payload"] for e in events if e["event"] == "patrol_all_started" and e["payload"].get("role") == "host"]
 
@@ -1232,7 +1233,7 @@ def _auto(project: Path, check_id: str | None) -> tuple[int, dict]:
 
 
 def _settles(project: Path) -> list[dict]:
-    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"))
+    runs = sorted((project_logs(project) / "doberman").glob("*-patrol-all*"))
     events = [json.loads(line) for run in runs for line in (run / "events.jsonl").read_text("utf-8").splitlines()]
     return [e["payload"] for e in events if e["event"] == "patrol_check_settled"]
 
@@ -1579,7 +1580,7 @@ def _reflect_events(project: Path) -> list[tuple[str, str | None]]:
         assert match
         return match[1], int(match[3] or 1)
 
-    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"), key=order)
+    runs = sorted((project_logs(project) / "doberman").glob("*-patrol-all*"), key=order)
     return [
         (event["payload"]["outcome"], event["payload"]["reason"])
         for run in runs
@@ -1676,7 +1677,7 @@ def test_312_failed_reflection_keeps_the_patrol_result_and_retries_at_the_next_c
     assert _reflect_events(tmp_path)[-1] == ("ran", None)  # 子は起きた。結果は子の run（失敗）にある
     [child] = [
         run
-        for run in (tmp_path / ".doggies/logs/doberman").glob("*-patrol-all*")
+        for run in (project_logs(tmp_path) / "doberman").glob("*-patrol-all*")
         if "context_reflect_failed" in (run / "events.jsonl").read_text(encoding="utf-8")
     ]
     assert doctor.inspect_run(tmp_path, child)["failures"]
@@ -1857,7 +1858,7 @@ def _assigned(lines: list[dict]) -> list[dict]:
 
 def _tidy_checks(project: Path) -> list[tuple[str, int]]:
     """反映の直後の判定（``trigger`` が ``reflected``）の結果と字数を、``doctor`` が読む形から。"""
-    root = project / ".doggies/logs/doberman"
+    root = project_logs(project) / "doberman"
     return [
         (entry["outcome"], entry["total"])
         for run in sorted(root.glob("*-patrol-all*"))

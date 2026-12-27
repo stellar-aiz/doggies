@@ -1,7 +1,7 @@
 """deck_log.py — 実行ログと、スキルの置き場を書き換えない決まり（doggies 内蔵版で足したもの）
 
 生成・検品の入口（rough.render・Deck.save・pptx_edit.save・deck_tools.py render・lint）は、
-1 回の実行ごとに project の .doggies/logs/husky/{日時}-consulting-slides/ へ記録を残す。
+1 回の実行ごとに 端末の ~/.doggies/logs/projects/{案件}/husky/{日時}-consulting-slides/ へ記録を残す。
 止まったときの理由（rhodopsin_unavailable など）もここに残るので、`doggies doctor husky` が読める。
 資料の文字や数字は書かない（枚数・画像の数・理由の名前だけ）。
 スキルの正本（読み取り専用）へ書こうとして止められたときも、guard() が理由の名前を付けて止める。
@@ -19,12 +19,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _project_root():
-    """cwd から上へ、husky の記録がある project（.doggies/logs/husky）を探す。無ければ cwd"""
+    """cwd から上へ、husky の記録がある projectを探す。無ければ cwd"""
+    from pathlib import Path
+    from doggies.services.runlog_paths import project_logs
+
     cwd = os.path.abspath(os.getcwd())
     home = os.path.expanduser("~")
     p = cwd
     while True:
-        if p != home and os.path.isdir(os.path.join(p, ".doggies", "logs", "husky")):
+        if p != home and (project_logs(Path(p)) / "husky").is_dir():
             return p
         parent = os.path.dirname(p)
         if parent == p:

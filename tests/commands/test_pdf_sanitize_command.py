@@ -7,6 +7,7 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.services.pdf_sanitize import scan
 
@@ -14,7 +15,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "pdf"
 
 
 def _records(project: Path) -> list[dict]:
-    runs = sorted((project / ".doggies" / "logs" / "file").iterdir())
+    runs = sorted((project_logs(project) / "file").iterdir())
     assert runs and runs[-1].name.endswith("sanitize-pdf")
     lines = []
     for path in runs[-1].rglob("*.jsonl"):

@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.shepherd import post_meeting_abort as pma
 from doggies.commands.shepherd.listen_ipc import HOST_STOP_SENTINEL_FILENAME, POST_MEETING_ABORT_FILENAME
 from doggies.services.confinement import child_stderr
@@ -126,9 +127,7 @@ async def test_abort_dumps_host_and_child_stacks_and_fails_the_run(tmp_path: Pat
     aborted = _named(runlog.dir, pma.ABORTED_EVENT)[0]["payload"]
     failed = _named(runlog.dir, "run_failed")[0]["payload"]
     summary = holder["summary"]
-    child_runs = [
-        p for p in (tmp_path / ".doggies" / "logs" / "shepherd").iterdir() if p.name.endswith("post-meeting-minutes")
-    ]
+    child_runs = [p for p in (project_logs(tmp_path) / "shepherd").iterdir() if p.name.endswith("post-meeting-minutes")]
     child_dump = _named(child_runs[0], pma.STACK_DUMPED_EVENT)[0]["payload"]
     child_summary = json.loads((child_runs[0] / "summary.json").read_text(encoding="utf-8"))
 

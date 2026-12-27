@@ -1,6 +1,6 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
-``doggies doberman groom`` の規則 1〜4・7 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+``doggies doberman groom`` の規則 1〜4・7・8 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
 日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
 LLM は使わない。
 
@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from uat_fixture_paths import fixture_home, fresh_project
 from doggies.paths import user_config_dir
+from doggies.services.runlog_paths import project_logs
 
 PROJECT = "20260101_free-up"
 EMPTY = "20260101_free-up-empty"
@@ -64,11 +65,11 @@ def _session(project: Path, ts: str, *, minutes: bool, audio_seconds: float, tra
     return folder
 
 
-def _runs(project: Path, dates: Iterable[datetime], *, dog: str = "husky") -> list[str]:
+def _runs(root: Path, dates: Iterable[datetime], *, dog: str = "husky") -> list[str]:
     names = []
     for at in dates:
         name = at.strftime("%Y%m%d-%H%M%S") + "-status"
-        _write(project / ".doggies/logs" / dog / name / "summary.json", '{"status": "completed"}\n')
+        _write(root / dog / name / "summary.json", '{"status": "completed"}\n')
         names.append(name)
     return names
 
@@ -176,16 +177,25 @@ def seed(home: Path) -> Path:
     (folder_f / "audio.wav").unlink()
     _wav(folder_f / "onsite.wav", 5)
     _wav(folder_f / "remote.wav", 5)
-    runs = _runs(project, (now - timedelta(days=day) for day in range(31, 53)))  # 規則 4 の候補 2 件
+    runs = _runs(
+        project_logs(project, home=home), (now - timedelta(days=day) for day in range(31, 53))
+    )  # 規則 4 の候補 2 件
+    legacy = project / ".doggies/logs"
+    old, recent = _runs(legacy, [now - timedelta(days=31), now - timedelta(days=29)])
+    _write(legacy / "husky" / old / "events.jsonl 2.jsonl", "{}\n")
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
     empty = _fresh(home, EMPTY)
     _session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False)
-    _runs(empty, (now - timedelta(days=day) for day in range(1, 4)))
+    _runs(project_logs(empty, home=home), (now - timedelta(days=day) for day in range(1, 4)))
 
     bulk = _fresh(home, BULK)
     # Desktop の起動処理が順位に影響しないよう、検証専用の犬名で同じ犬の 1,083 件を揃える。
-    bulk_runs = _runs(bulk, (now - timedelta(days=31, seconds=offset) for offset in range(1083)), dog=BULK_DOG)
+    bulk_runs = _runs(
+        project_logs(bulk, home=home),
+        (now - timedelta(days=31, seconds=offset) for offset in range(1083)),
+        dog=BULK_DOG,
+    )
 
     registry = user_config_dir(home) / "projects.json"
     data = json.loads(registry.read_text(encoding="utf-8"))
@@ -197,6 +207,8 @@ def seed(home: Path) -> Path:
     minutes_b = json.loads((folder_b / ".post-meeting-result.json").read_text(encoding="utf-8"))["minutes_rel"]
     payload = {
         "project": str(project),
+        "local_logs": str(project_logs(project, home=home)),
+        "legacy_protected_run": recent,
         "empty_project": str(empty),
         "bulk_project": str(bulk),
         "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs[20:]],
@@ -213,6 +225,7 @@ def seed(home: Path) -> Path:
                 f"r7:{d}:audio.wav",
                 f"r7:{f}:onsite.wav",
                 f"r7:{f}:remote.wav",
+                f"r8:husky:{old}",
                 *(f"r4:husky:{name}" for name in runs[20:]),
                 *(ident for name, ident in conversations.items() if name != "husky_29_days"),
             ]

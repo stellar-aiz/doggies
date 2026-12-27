@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from tests import doberman_index
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import maintenance, patrol, patrol_sources, work_sources, work_tags
 from doggies.commands.doberman.doctor import run_doctor
 from doggies.paths import long_path
@@ -251,7 +252,7 @@ def _refuse(monkeypatch, name: str) -> None:
 
 
 def _events(project: Path, kind: str, name: str) -> list[dict]:
-    runs = sorted((project / ".doggies/logs/doberman").glob(f"*-{kind}"))
+    runs = sorted((project_logs(project) / "doberman").glob(f"*-{kind}"))
     return [event["payload"] for run in runs for event in read_runlog_events(run) if event["event"] == name]
 
 

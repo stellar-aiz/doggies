@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.domain.shepherd.telemetry import ShepherdTelemetry
 from doggies.services.claude import PostMeetingMetrics
 from doggies.services.runlog import RunLog
@@ -129,7 +130,7 @@ class TestShepherdTelemetry:
     def test_summary_path_under_runlog_dir(self, tmp_path: Path) -> None:
         t, rl = _build(tmp_path)
         t.flush()
-        assert rl.summary_path.parent.parent == tmp_path / ".doggies" / "logs" / "shepherd"
+        assert rl.summary_path.parent.parent == project_logs(tmp_path) / "shepherd"
         assert rl.summary_path.name == "summary.json"
         rl.__exit__(None, None, None)
 

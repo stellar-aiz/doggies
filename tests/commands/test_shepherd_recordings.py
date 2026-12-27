@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands.shepherd.recordings import run_ingest, run_regenerate_minutes
 from doggies.paths import user_config_dir
@@ -218,7 +219,7 @@ def _regenerate_with_child(tmp_path: Path, monkeypatch, *, rc: int) -> dict:
 
     wire = io.StringIO()
     code = run_regenerate_minutes(str(tmp_path), session_ts="20260702-100000", backend_name="codex", wire_out=wire)
-    runlog_dir = next((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+    runlog_dir = next((project_logs(tmp_path) / "shepherd").iterdir())
     events = [json.loads(ln) for ln in (runlog_dir / "events.jsonl").read_text(encoding="utf-8").splitlines() if ln]
     return {
         "code": code,
@@ -356,7 +357,7 @@ def test_regenerate_minutes_runs_minutes_with_resolved_backend(tmp_path: Path, m
 
     assert code == 0
     assert called["backend"] == "codex"
-    runlog_dir = next((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+    runlog_dir = next((project_logs(tmp_path) / "shepherd").iterdir())
     assert json.loads((runlog_dir / "summary.json").read_text(encoding="utf-8"))["backend"] == "codex"
 
 
@@ -850,7 +851,7 @@ def test_list_recordings_reports_an_unverifiable_lock_with_its_cause(tmp_path: P
     assert rec["busy"] is None
     assert isinstance(rec["busy_error"], str) and rec["busy_error"]
     # RunLog は開かない（一覧系は一度きりの envelope のまま）。理由は stderr に 1 行（desktop 経由なら applog）
-    assert not (tmp_path / ".doggies" / "logs").exists()
+    assert not (project_logs(tmp_path)).exists()
     assert f"セッション 20261101-100000 の処理中を確かめられません（{rec['busy_error']}）" in result.stderr
 
 

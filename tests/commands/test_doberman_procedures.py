@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
 from doggies.commands.doberman import context_mcp, procedures
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.doctor import inspect_run
@@ -90,7 +91,7 @@ def test_ac6_codex_stdio_keeps_one_tool_set_and_logs_per_call(project, monkeypat
         json.loads(json.loads(line)["result"]["content"][0]["text"]) for line in output.getvalue().splitlines()
     )
     assert first["procedure"] == procedures.MAINTENANCE and "procedure" not in second
-    runs = sorted((project / ".doggies/logs/doberman").glob("*-context-operation*"))
+    runs = sorted((project_logs(project) / "doberman").glob("*-context-operation*"))
     sent = [
         e["procedure"]
         for run in runs

@@ -9,7 +9,7 @@
 
 ``connector test`` だけは connector を 1 回起動する（``services/connector_runtime``）。通知と同じ設定の解決を使い、
 指定した 1 つにだけ ``test`` 操作を送る（他の宛先・内蔵 Slack には送らない）。檻の中からは動かさない。
-記録は ``.doggies/logs/connector/<時刻>-test-<name>/`` の RunLog に残る。
+記録は ``~/.doggies/logs/projects/<案件キー>/connector/<時刻>-test-<name>/`` の RunLog に残る。
 
 出力は ``plugin`` と同じ形: ``--json`` なら stdout に 1 envelope、``connector_lifecycle`` の記録は 1 record = 1 行の
 JSON として stderr に出す（人間向けの実行では failed / skipped だけ）。desktop 経由なら applog に残る。

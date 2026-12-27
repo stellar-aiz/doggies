@@ -1,12 +1,12 @@
 ## 共有メモリの診断（#2527 / #2530）
 
-既存RunLogの `memory_operation` は command・project内のmemory相対path・ok・reason・intent・before_version・version・changed・stage を記録する。Claudeのmemoryツールは呼出元RunLog、Codexのmemoryツール（`doggies tool memory-mcp`）と `doggies tool memory` は `.doggies/logs/memory/` のoperation RunLogを確認し、親のtool traceと時刻で照合する。メモリ本文を診断ログに追加しない。
+既存RunLogの `memory_operation` は command・project内のmemory相対path・ok・reason・intent・before_version・version・changed・stage を記録する。Claudeのmemoryツールは呼出元RunLog、Codexのmemoryツール（`doggies tool memory-mcp`）と `doggies tool memory` は `<案件ログ>/memory/` のoperation RunLogを確認し、親のtool traceと時刻で照合する。メモリ本文を診断ログに追加しない。
 
 Codexでは、共有メモリを宣言した stage に `doggies_memory` のMCPを渡す（#3682）。書く stage だけ起動引数に `--write` が付き、MCP側のRunLogの `memory_mcp_started` の `writable` に残る。書く stage は thread を開いた後に呼出元RunLogへ `codex_memory_mcp_status`（stage・state・reason、失敗時は `tools_error`）を残し、`reason` が `ready` 以外なら起動前に止める（シェルに戻さない）。`reason` は `server_missing` / `program_not_found` / `tools_list_timeout` / `tools_missing` / `connection_failed` / `status_request_failed`。共有メモリの道具を渡す元は、宣言（`memory_access`）による共有の道具か、書き込みに犬独自の決まりがある stage（Doberman の文脈メンテ。更新案の会話では書き込みを断る）の専用MCPの `memory` のどちらか 1 つ。読むだけの stage は確かめない。
 
 `memory_mcp_started` があるのに `tools_list_timeout` なら、道具との受け渡し（標準入出力の文字コードなど）を疑う。Windows（CP932 既定）の子プロセスは標準入力を `pin_utf8_streams` で UTF-8 に固定してから読む（#22）。
 
-`origin=desktop` は利用者が desktop のドーベルマンタブで記憶を確かめ・直した操作（#3079）。以前の版の RunLog に残る `origin=org_roster` は、利用者が所属の名簿から選んで共有メモリへ写した操作（#3165。この経路は #3621 で取り除いた）。`origin` が無い操作は犬によるもの。desktop の操作は `doggies tool memory --origin desktop` を host で実行し、`.doggies/logs/memory/` のoperation RunLogに残る。記憶が想定外に変わった・消えたときは、まず `origin=desktop` の `command=write/delete` と時刻を確かめ、利用者の変更か犬の変更かを分けて報告する。`list` の `returned_count` は一覧に出した件数。sandbox 内からの `--origin desktop` は `reason=host_only` で拒否し、ファイルを変えない（犬が利用者の操作を装えない）。desktop が出す拒否理由は `conflict`（編集中に別の書き込みがあった）、`busy`（ロック競合）、`metadata_preservation_required`（frontmatter の既存項目の削除・変更）。
+`origin=desktop` は利用者が desktop のドーベルマンタブで記憶を確かめ・直した操作（#3079）。以前の版の RunLog に残る `origin=org_roster` は、利用者が所属の名簿から選んで共有メモリへ写した操作（#3165。この経路は #3621 で取り除いた）。`origin` が無い操作は犬によるもの。desktop の操作は `doggies tool memory --origin desktop` を host で実行し、`<案件ログ>/memory/` のoperation RunLogに残る。記憶が想定外に変わった・消えたときは、まず `origin=desktop` の `command=write/delete` と時刻を確かめ、利用者の変更か犬の変更かを分けて報告する。`list` の `returned_count` は一覧に出した件数。sandbox 内からの `--origin desktop` は `reason=host_only` で拒否し、ファイルを変えない（犬が利用者の操作を装えない）。desktop が出す拒否理由は `conflict`（編集中に別の書き込みがあった）、`busy`（ロック競合）、`metadata_preservation_required`（frontmatter の既存項目の削除・変更）。
 
 `list`/`search` は `scanned_count`・`matched_count`・`returned_count`・`returned_bytes`・`omitted_count`・`elapsed_ms`・`scan_complete`・`invalid_metadata_count` と理由別件数を記録し、`search` は `scanned_bytes` も記録する。正常なページ省略は `omitted_count` と継続カーソルで判別し、`ok=false` の読取失敗を0件と解釈しない。診断イベントには検索語・description・抜粋を記録しない。
 
@@ -15,7 +15,7 @@ Codexでは、共有メモリを宣言した stage に `doggies_memory` のMCP�
 - `entry_too_large`: 1件が応答上限を超える。pathとメタデータを点検する。
 - `metadata_preservation_required`: 本文更新で既存の未知frontmatterキーまたは壊れたheaderが失われる。元のheaderを保持して再提出する。
 
-診断対象には `.doggies/logs/memory/` の `operation`、`migrate` RunLog も含める。
+診断対象には `<案件ログ>/memory/` の `operation`、`migrate` RunLog も含める。
 
 - `conflict`: 読んだ後に別の更新が入った。最新版を読み、合意した意味を保って更新し直す。
 - `busy`: 他の共通メモリ操作が保存中。ロックはOSがプロセス終了時にも解放する。再読して再試行する。
@@ -39,5 +39,5 @@ Codexでは、共有メモリを宣言した stage に `doggies_memory` のMCP�
 Codexの`tool_result`はコマンドの`status`と`exit_code`も確認する。`declined`は承認経路の拒否、`failed`は実行失敗で、終了コードがなくても`is_error:true`になる。出力がない場合は「provider supplied no output」と記す。SDKのコマンドitemには審査の詳細理由がないため、この値から理由を推測しない。必要時は該当sessionのCodex原ログを照合する。拒否を回避する実行や承認設定の緩和は行わない。
 
 
-共有メモリの正本は `.doggies/memories/`（#2537）。`memory_operation` の `command=migrate` はhost準備CLIの移行。`state=empty/current/migrated`、`changed`、失敗段階 `inspect/lock/validate/rename`、`reason` を確認する。`migration_required` は旧配置が残っているため通常操作を拒否した状態。旧版の犬とエディタを停止し、hostで `doggies tool migrate-memory --dir <project>` を実行する。`migration_conflict` は旧新共存であり自動マージしない。`host_only` はconfined子による移行要求を拒否したことを示す。`busy` は既存projectロック競合、`symlink_rejected` / `invalid_file_type` はリンク・特殊ファイル等の拒否。OSエラーは型名と段階から調査する。rename失敗時にコピー削除へフォールバックしない。本文はログに転記しない。専用CLIのログは `.doggies/logs/memory/` のmigrate RunLog。
+共有メモリの正本は `.doggies/memories/`（#2537）。`memory_operation` の `command=migrate` はhost準備CLIの移行。`state=empty/current/migrated`、`changed`、失敗段階 `inspect/lock/validate/rename`、`reason` を確認する。`migration_required` は旧配置が残っているため通常操作を拒否した状態。旧版の犬とエディタを停止し、hostで `doggies tool migrate-memory --dir <project>` を実行する。`migration_conflict` は旧新共存であり自動マージしない。`host_only` はconfined子による移行要求を拒否したことを示す。`busy` は既存projectロック競合、`symlink_rejected` / `invalid_file_type` はリンク・特殊ファイル等の拒否。OSエラーは型名と段階から調査する。rename失敗時にコピー削除へフォールバックしない。本文はログに転記しない。専用CLIのログは `<案件ログ>/memory/` のmigrate RunLog。
 `command=preflight` の `migration_required` はLLM準備・操作前の旧配置検出。後続list/read/writeが拒否された場合は同じ理由の操作記録も残る。

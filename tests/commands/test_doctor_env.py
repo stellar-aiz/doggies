@@ -25,6 +25,7 @@ from doggies.models.settings import SCHEMA_VERSION
 
 from .conftest import squash
 from doggies.paths import user_config_dir
+from doggies.services.runlog_paths import project_logs
 
 
 class TestCollect:
@@ -491,7 +492,7 @@ class TestRecentDegrade:
     def test_degraded_latest_session_is_detected(self, tmp_path, monkeypatch):
         """degrade したセッションの ``summary.json`` を検知・表示する。 # [LOGIC] AC-1"""
         monkeypatch.chdir(tmp_path)
-        logs_dir = tmp_path / ".doggies" / "logs" / "shepherd"
+        logs_dir = project_logs(tmp_path) / "shepherd"
         self._write_session(logs_dir, "20260101-090000-listen", {"worker_launch_degraded": True})
         result = doctor_env._probe_recent_degrade()
         assert result["checked"] is True
@@ -501,7 +502,7 @@ class TestRecentDegrade:
     def test_only_latest_session_is_consulted(self, tmp_path, monkeypatch):
         """複数セッションがある場合、名前（timestamp prefix）で最新のものだけを見る。 # [LOGIC]"""
         monkeypatch.chdir(tmp_path)
-        logs_dir = tmp_path / ".doggies" / "logs" / "shepherd"
+        logs_dir = project_logs(tmp_path) / "shepherd"
         self._write_session(logs_dir, "20260101-090000-listen", {"worker_launch_degraded": True})
         self._write_session(logs_dir, "20260102-090000-listen", {"worker_launch_degraded": False})
         result = doctor_env._probe_recent_degrade()
@@ -511,7 +512,7 @@ class TestRecentDegrade:
     def test_no_degrade_reports_clean_not_unknown(self, tmp_path, monkeypatch):
         """degrade の無いセッションのみの場合、誤検知せず「degrade 無し」を示す。 # [LOGIC] AC-2"""
         monkeypatch.chdir(tmp_path)
-        logs_dir = tmp_path / ".doggies" / "logs" / "shepherd"
+        logs_dir = project_logs(tmp_path) / "shepherd"
         self._write_session(logs_dir, "20260101-090000-listen", {"status": "completed"})
         result = doctor_env._probe_recent_degrade()
         assert result["checked"] is True
@@ -527,7 +528,7 @@ class TestRecentDegrade:
     def test_missing_summary_json_does_not_crash(self, tmp_path, monkeypatch):
         """セッションディレクトリはあるが ``summary.json`` が無い場合もクラッシュしない。 # [LOGIC]"""
         monkeypatch.chdir(tmp_path)
-        logs_dir = tmp_path / ".doggies" / "logs" / "shepherd"
+        logs_dir = project_logs(tmp_path) / "shepherd"
         self._write_session(logs_dir, "20260101-090000-listen", None)
         result = doctor_env._probe_recent_degrade()
         assert result["checked"] is True
@@ -536,7 +537,7 @@ class TestRecentDegrade:
     def test_corrupt_summary_json_does_not_crash(self, tmp_path, monkeypatch):
         """``summary.json`` が壊れている場合も例外を投げず ``error`` へ畳む。 # [LOGIC]"""
         monkeypatch.chdir(tmp_path)
-        logs_dir = tmp_path / ".doggies" / "logs" / "shepherd"
+        logs_dir = project_logs(tmp_path) / "shepherd"
         session_dir = logs_dir / "20260101-090000-listen"
         session_dir.mkdir(parents=True)
         (session_dir / "summary.json").write_text("{not json", encoding="utf-8")

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from doggies.domain.common.json_text import extract_json_block as _extract_json_block
 from doggies.domain.common.ports import ListenResult, PostMeetingMetrics, TurnMetrics, TurnResult
-from doggies.paths import LOGS_DIR
+from doggies.services.runlog_paths import ensure_project_logs
 
 __all__ = [
     "ListenResult",
@@ -52,7 +52,7 @@ def debug_log_path(cwd: Path) -> Path:
     the run-scoped path ``{run_dir}/claude-debug.log`` so every artefact of a
     run lives in one directory. Outside any ``RunLog`` (commands not yet
     migrated to the unified runlog), falls back to a legacy per-call
-    timestamped path directly under ``.doggies/logs/``.
+    timestamped path inside the local project log directory.
     """
     from datetime import datetime
 
@@ -63,8 +63,7 @@ def debug_log_path(cwd: Path) -> Path:
         runlog.ensure_dir()
         return runlog.debug_path  # record scope（plugin の turn）の中なら turn ごとのファイル（#2313）
 
-    log_dir = cwd / LOGS_DIR
-    log_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = ensure_project_logs(cwd)
     return log_dir / f"claude-debug-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
 
 

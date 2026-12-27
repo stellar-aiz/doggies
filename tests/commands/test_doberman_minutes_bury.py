@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.services.runlog_paths import project_logs
 from doggies.cli import cli
 from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
@@ -57,7 +58,7 @@ def _plan(project: Path) -> dict:
 
 
 def _runs(project: Path) -> list[Path]:
-    return sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))
+    return sorted((project_logs(project) / "doberman").glob("*-patrol*"))
 
 
 def _event_names(run: Path) -> list[str]:
@@ -92,7 +93,7 @@ def _tree(project: Path) -> list[str]:
 
 
 def _events(project: Path, name: str) -> list[dict]:
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    run = sorted((project_logs(project) / "doberman").glob("*-patrol*"))[-1]
     lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
     return [record["payload"] for line in lines if (record := json.loads(line))["event"] == name]
 

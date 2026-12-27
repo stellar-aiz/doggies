@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from doggies.services.runlog_paths import project_logs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "core" / "skills" / "husky" / "basic" / "desk-research"
 SCRIPTS = SKILL_DIR / "scripts"
@@ -138,7 +140,7 @@ def write_run(
     searched: tuple[str, ...] = (),
     status: str = "completed",
 ) -> Path:
-    run = project / ".doggies" / "logs" / "husky" / name
+    run = project_logs(project) / "husky" / name
     run.mkdir(parents=True)
     lines = [_event(SPEC.CHAT_OPENED_EVENT, stage="chat-host", chat_key=chat_key)]
     for i, url in enumerate(fetched_ok + fetched_err):
@@ -342,8 +344,8 @@ def test_urls_across_turns_of_same_chat_match_but_other_chats_do_not(tmp_path: P
     r, result = run_check(version, tmp_path)
     assert ids(result, 2) == {"S-003"}
     assert sorted(result["runlogs"]) == [
-        ".doggies/logs/husky/20261021-100000-chat",
-        ".doggies/logs/husky/20261021-100500-chat",
+        "20261021-100000-chat",
+        "20261021-100500-chat",
     ]
 
 
@@ -376,7 +378,7 @@ def test_chat_key_from_host_env_wins(tmp_path: Path) -> None:
     r, result = run_check(version, tmp_path, chat_key="sk-now", env_key="sk-env")
     assert r.returncode == 0, r.stdout
     assert result["chat_key_source"] == "env"
-    assert result["runlogs"] == [".doggies/logs/husky/20261021-100000-chat"]
+    assert result["runlogs"] == ["20261021-100000-chat"]
 
 
 # ---- AC-4 / AC-15: Light / Deep の差 ---------------------------------------------------
@@ -489,6 +491,7 @@ def test_deep_passes_with_two_publishers_and_both_paths(tmp_path: Path) -> None:
         chat_key="sk-1",
         fetched_ok=(URL_A, URL_B),
         searched=("main query", " Primary   query ", "counter query"),
+        status="running",
     )
     version = write_version(
         tmp_path,
@@ -499,6 +502,30 @@ def test_deep_passes_with_two_publishers_and_both_paths(tmp_path: Path) -> None:
     r, result = run_check(version, tmp_path)
     assert r.returncode == 0, r.stdout
     assert result["rules_passed"] == ["format", 1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def test_shared_run_cannot_supply_missing_evidence(tmp_path: Path) -> None:
+    run = write_run(
+        tmp_path,
+        "20261021-100000-chat",
+        chat_key="sk-1",
+        fetched_ok=(URL_A, URL_B),
+        searched=("primary query", "counter query"),
+    )
+    shared = tmp_path / ".doggies/logs/husky"
+    shared.mkdir(parents=True)
+    shutil.move(run, shared / run.name)
+    version = write_version(
+        tmp_path,
+        plan=plan_toml([_deep_question()]),
+        sources=[source("S-001", URL_A), source("S-002", URL_B, publisher="Example", tier="research")],
+        claims=[claim("C-001", "Q-001", "S-001;S-002")],
+    )
+    process, result = run_check(version, tmp_path)
+    assert process.returncode != 0
+    assert result["runlogs"] == []
+    assert result["unmatched_urls"] and result["unmatched_searches"]
+    assert not (version / SPEC.OUTPUTS_DIR).exists()
 
 
 # ---- AC-6: 判定ファイル ---------------------------------------------------------------
@@ -517,7 +544,7 @@ def test_result_file_is_never_overwritten(project: Path) -> None:
     assert r.returncode == 0, r.stdout
     assert json.loads(first.read_text(encoding="utf-8"))["marker"] == "keep"
     assert (version / "check-result-2.json").is_file()
-    assert result["runlogs"] == [".doggies/logs/husky/20261021-100000-chat"]
+    assert result["runlogs"] == ["20261021-100000-chat"]
     assert result["unmatched_urls"] == []
     assert result["ok"] is True
 

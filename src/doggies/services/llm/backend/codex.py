@@ -1891,7 +1891,7 @@ class CodexBackend:
         return BackendFailure(
             f"Codex backend の接続に失敗しました（{dog}/{stage}, phase={phase}）: "
             f"{type(error).__name__}: {_scrub_stderr(str(error).splitlines())}\n"
-            f"診断: 直近の RunLog（.doggies/logs/{dog}/）を確認してください。",
+            f"診断: 直近の RunLog（~/.doggies/logs/projects/<案件キー>/{dog}/）を確認してください。",
             reason=REASON_CONNECT_FAILED,
             phase=phase,
             original_type=type(error).__name__,
