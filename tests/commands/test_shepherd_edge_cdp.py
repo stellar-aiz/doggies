@@ -262,3 +262,47 @@ async def test_worker_replies_after_auto_attach(executable, source):
                     )
                     == 42
                 )
+
+
+async def test_audio_worklet_processes_samples_after_auto_attach(executable):
+    # モジュールの取得だけでなく、音声処理スレッドで実際にサンプルを生成できることを確認する。
+    processor = b"""
+        registerProcessor('probe', class extends AudioWorkletProcessor {
+            process(inputs, outputs) {
+                outputs[0][0].fill(0.25);
+                return true;
+            }
+        });
+    """
+    with origin(b"<body></body>", "main", [], worker=processor) as url:
+        async with edge.edge_context(executable, _ARGS, None, None) as (_, page):
+            await page.goto(url, wait_until="domcontentloaded", timeout=5000)
+            async with asyncio.timeout(5):
+                samples = await page.evaluate("""async () => {
+                    const audio = new OfflineAudioContext(1, 256, 48000);
+                    await audio.audioWorklet.addModule('/worker.js');
+                    const node = new AudioWorkletNode(audio, 'probe');
+                    node.connect(audio.destination);
+                    const buffer = await audio.startRendering();
+                    return Array.from(buffer.getChannelData(0));
+                }""")
+            assert samples == [0.25] * 256
+
+
+async def test_only_paused_non_frame_targets_are_resumed():
+    client = Mock()
+    resume = AsyncMock()
+    client.send.Runtime.runIfWaitingForDebugger = resume
+    context = edge._Context(client, "target", "session")
+    for sid, paused in [("running", False), ("paused", True)]:
+        context._attached({"targetInfo": {"type": "other"}, "sessionId": sid, "waitingForDebugger": paused}, "session")
+    task = asyncio.create_task(context.attach_children())
+    try:
+        async with asyncio.timeout(1):
+            while not resume.await_count:
+                await asyncio.sleep(0)
+        resume.assert_awaited_once_with(session_id="paused")
+        client.send.Page.enable.assert_not_called()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
