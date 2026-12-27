@@ -288,8 +288,7 @@ class _Context:
         self.documents = {key: frame for key, frame in self.documents.items() if key[0] != sid}
 
     def _attached(self, event, sid) -> None:
-        if event["targetInfo"]["type"] == "iframe":
-            self.children.put_nowait(event["sessionId"])
+        self.children.put_nowait((event["sessionId"], event["targetInfo"]["type"]))
 
     def _detached(self, event, sid) -> None:
         self._clear(event["sessionId"])
@@ -304,20 +303,29 @@ class _Context:
         for source in self.scripts:
             await send.Page.addScriptToEvaluateOnNewDocument({"source": source, "runImmediately": True}, session_id=sid)
         await send.Target.setAutoAttach(
-            {"autoAttach": True, "flatten": True, "waitForDebuggerOnStart": True, "filter": [{"type": "iframe"}]},
+            {
+                "autoAttach": True,
+                "flatten": True,
+                # iframe は最初のスクリプトより先に収音を仕込む。worker も待機するため、
+                # 接続対象に含めて再開する。対象外のままでは再開に必要な通知が届かない。
+                "waitForDebuggerOnStart": True,
+                "filter": [{"type": "iframe"}, {"type": "worker"}],
+            },
             session_id=sid,
         )
 
     async def attach_children(self) -> None:
         while True:
-            sid = await self.children.get()
+            sid, kind = await self.children.get()
+            phase = "attach" if kind == "iframe" else "resume_worker"
             try:
                 async with asyncio.timeout(5):
-                    await self.install(sid)
+                    if kind == "iframe":
+                        await self.install(sid)
                     await self.client.send.Runtime.runIfWaitingForDebugger(session_id=sid)
-                _record("attach")
+                _record(phase)
             except Exception as error:
-                _record("attach", error, level="warning")
+                _record(phase, error, level="warning")
                 with suppress(Exception):
                     await asyncio.wait_for(self.client.send.Runtime.runIfWaitingForDebugger(session_id=sid), 1)
 

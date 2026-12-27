@@ -41,7 +41,8 @@
   Windows 配布版では既存 Edge の実行と開発者ツールの管理制限を確認する。
   制限を解除せず、参加できない場合は「この場の会議を聴く」を案内する。
   `edge_cdp`（stage=listen）の phase は launch（専用起動）、connect（制御接続）、
-  storage（状態復元）、controlled（操作可能）、attach（子接続）、receive / reply
+  storage（状態復元）、controlled（操作可能）、attach（子フレームの準備と再開）、
+  resume_worker（Web Worker の再開）、receive / reply
   （音声受理と応答）、disconnect（接続断）、close / cleanup（終了・一時領域削除）。
   起動前の compat_layer_removed は、Edge の再起動を防ぐため会議用プロセスの環境から
   Windows の互換設定（__COMPAT_LAYER）を除いた記録。設定値は保存しない。
