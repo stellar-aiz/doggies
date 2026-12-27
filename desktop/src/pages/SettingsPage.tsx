@@ -253,7 +253,7 @@ function ProjectsCard() {
           </ul>
         )}
         <p className="text-xs text-muted-foreground">
-          {uiT("「削除」は doggies の管理対象から外すだけで、フォルダやファイル自体は削除しません。")}</p>
+          {uiT("「削除」で登録とこの端末の実行ログを削除します。案件フォルダとその中のファイルは残ります。")}</p>
       </CardContent>
     </Card>
   )

@@ -70,3 +70,10 @@ def verified_trace(raw: object) -> list[dict[str, Any]]:
         if isinstance(function, str) and (function, line) in _known_positions(module):
             result.append({"module": module, "function": function, "line": line})
     return result
+
+
+def verified_reason(value: object) -> str | None:
+    """本体が定義した失敗理由だけを提供する。"""
+    from doggies.services.llm.backend import BACKEND_REASONS
+
+    return value if isinstance(value, str) and value in BACKEND_REASONS else None

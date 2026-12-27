@@ -20,9 +20,8 @@ from doggies.commands.models.list import stages
 from doggies.paths import is_link
 from doggies.services.confinement import is_confined
 from doggies.services.jsonl_envelope import envelope
-from doggies.services.llm.backend import BACKEND_REASONS
 from doggies.services.project_registry import is_registered
-from doggies.services.report_trace import verified_trace
+from doggies.services.report_trace import verified_reason, verified_trace
 from doggies.services.runlog_reader import project_runs, read_run_file
 
 _DOGS = ("shepherd", "husky", "doberman", "yorkie")
@@ -134,8 +133,8 @@ def _include_events(result: dict, run: Path, allowed_stages: set[str], models: s
         error = row["payload"].get("error_type")
         if row.get("event") in ("backend_failure", "run_failed") and error in _ERRORS:
             result["error_type"] = error
-        reason = row["payload"].get("reason")
-        if row["event"] == "backend_failure" and isinstance(reason, str) and reason in BACKEND_REASONS:
+        reason = verified_reason(row["payload"].get("reason"))
+        if row["event"] == "backend_failure" and reason is not None:
             result["reason"] = reason
 
 
