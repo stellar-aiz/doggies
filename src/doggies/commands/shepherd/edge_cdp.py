@@ -33,9 +33,13 @@ for _name in ("cdp_use.client", "websockets.client"):
     logging.getLogger(_name).addFilter(_public_record)
 
 
-def _record(phase: str, error: BaseException | None = None, *, level: str = "info") -> None:
+def _record(
+    phase: str, error: BaseException | None = None, *, level: str = "info", target_type: str | None = None
+) -> None:
     if log := current_runlog():
         fields = {"error_type": type(error).__name__} if error is not None else {}
+        if target_type is not None:
+            fields["target_type"] = target_type
         log.event_sync("edge_cdp", stage="listen", level=level, phase=phase, **fields)
 
 
@@ -288,7 +292,9 @@ class _Context:
         self.documents = {key: frame for key, frame in self.documents.items() if key[0] != sid}
 
     def _attached(self, event, sid) -> None:
-        self.children.put_nowait((event["sessionId"], event["targetInfo"]["type"]))
+        kind = event["targetInfo"]["type"]
+        if kind == "iframe" or event["waitingForDebugger"]:
+            self.children.put_nowait((event["sessionId"], kind))
 
     def _detached(self, event, sid) -> None:
         self._clear(event["sessionId"])
@@ -306,10 +312,9 @@ class _Context:
             {
                 "autoAttach": True,
                 "flatten": True,
-                # iframe は最初のスクリプトより先に収音を仕込む。worker も待機するため、
-                # 接続対象に含めて再開する。対象外のままでは再開に必要な通知が届かない。
+                # iframe の最初の処理より先に収音を準備する。種類で絞ると対象外の
+                # 処理も停止したまま通知が届かないため、会議ページに関連する通知を受け取る。
                 "waitForDebuggerOnStart": True,
-                "filter": [{"type": "iframe"}, {"type": "worker"}],
             },
             session_id=sid,
         )
@@ -317,15 +322,15 @@ class _Context:
     async def attach_children(self) -> None:
         while True:
             sid, kind = await self.children.get()
-            phase = "attach" if kind == "iframe" else "resume_worker"
+            phase = "attach" if kind == "iframe" else "resume_child"
             try:
                 async with asyncio.timeout(5):
                     if kind == "iframe":
                         await self.install(sid)
                     await self.client.send.Runtime.runIfWaitingForDebugger(session_id=sid)
-                _record(phase)
+                _record(phase, target_type=kind)
             except Exception as error:
-                _record(phase, error, level="warning")
+                _record(phase, error, level="warning", target_type=kind)
                 with suppress(Exception):
                     await asyncio.wait_for(self.client.send.Runtime.runIfWaitingForDebugger(session_id=sid), 1)
 
