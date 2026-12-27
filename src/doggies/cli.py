@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -861,6 +862,17 @@ def connector_setup_cmd(name: str, project_dir: str, to_org: bool, ask_all: bool
     from doggies.commands.connector import run_setup
 
     _sys.exit(run_setup(name, _Path(project_dir).resolve(), to_org=to_org, ask_all=ask_all))
+
+
+@cli.command("improvements")
+@click.option("--dir", "project", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--from", "start", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="開始日を含む。")
+@click.option("--to", "end", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="終了日を含む。")
+def improvements_cmd(project: Path, start: datetime, end: datetime) -> None:
+    """案件の保存済み会話から繰り返しのある改善候補を抽出する。外部送信はしない。"""
+    from doggies.commands.improvements import run
+
+    run(project, start.date(), end.date())
 
 
 @cli.command("list-tree")
