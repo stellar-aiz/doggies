@@ -8,6 +8,7 @@ import { SidebarProvider, SidebarInset, SidebarTrigger, useSidebar } from "@/com
 import { AppSidebar as ProjectSidebar } from "@/components/app-sidebar"
 import { ProjectMissingNotice } from "@/components/project-missing-notice"
 import { ProjectTree as ProjectFiles } from "@/components/project-tree"
+import { BugReportDialog } from "@/components/bug-report-dialog"
 import { RosterImportDialog } from "@/components/roster-import-dialog"
 import { Button } from "@/components/ui/button"
 import { Users } from "lucide-react"
@@ -148,6 +149,9 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
                     <Users />{uiT("名簿を取り込む")}
                   </Button>
                 </RosterImportDialog>
+              )}
+              {activeProject && (
+                <BugReportDialog key={`report-${activeProject.path}`} project={activeProject} />
               )}
               {headerActions}
               {/* プロジェクト設定（#1343）は中央ヘッダーに置かず、左ペインの案件行メニューから開く（#3392）。 */}

@@ -6,7 +6,7 @@
 // （reveal.ts と同じ）のための境界で、components からはこの関数を呼ぶ。
 //
 // 渡すのは有効な絶対 http / https の URL だけ。file: や javascript:、相対・不正な URL は渡さない
-// （capability の open_url もこの 2 つのスキームに限っている）。
+// （不具合報告の mailto は本人が入力した宛先だけを別の入口で扱う）。
 
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { appendAppLog } from './app-log'

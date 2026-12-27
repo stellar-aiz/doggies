@@ -1,5 +1,12 @@
 ## 診断対象
 
+例外が RunLog の外へ伝わると、`summary.json` の `trace_frames` に本体のモジュール・
+関数・行番号が直近 16 段まで残る。強制終了や例外の捕捉では残らないことがある。
+任意の不具合報告（`doggies doctor report`）では現在の配布コードと照合できる位置だけを
+提供する。`report_preview` は確認用で、確認後に記録が変化した場合もこれを返す。
+`report_created` の `path` は端末上の ZIP の場所であり、ZIP の中身には含めない。
+メールを作成するのは本人がデスクトップで操作したときだけ。送信は本人に委ねる。
+
 - `summary.json` — 開始/終了時刻・最終 `status`・集計値（`turn_count` / `total_cost_usd` 等）。費用を返さない provider の turn は `cost_unreported_turns` に数え、全 turn 不明なら `total_cost_usd` を出さない。混在時の金額は判明分のみ。
 - `events.jsonl` — 時系列イベント（1 行 1 JSON。`event` 名・`level`・`stage`・`payload`）
 - `claude-debug.log` — LLM SDK の生ログ（認証エラー等を確かめる最終手段。大きいので末尾だけ見る）
