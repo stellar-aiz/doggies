@@ -33,7 +33,7 @@ def pem_of(key: ec.EllipticCurvePrivateKey) -> str:
 
 def payload_of(**overrides: object) -> dict:
     payload = {
-        "format": 1,
+        "akf_version": 1,
         "company": "例の会社",
         "issued_at": "2026-12-01T10:30:00+09:00",
         "effective_from": "2027-01-01T00:00:00+09:00",
@@ -114,7 +114,7 @@ def test_time_window(key):
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"format": 3}, "unsupported_format"),
+        ({"akf_version": 3}, "unsupported_format"),
         ({"expires_at": "2027-03-31"}, "malformed"),
         ({"effective_from": None}, "malformed"),
         ({"accounts": {}}, "malformed"),
@@ -142,9 +142,12 @@ def test_import_and_status(key, tmp_path: Path, monkeypatch):
     assert activation.status(home=home, now=NOW, public_key_pem=pem)["allowed"] is False
 
     source = tmp_path / "doggieskey-example-20261201.json"
-    source.write_bytes(signed(key, payload_of()))
+    legacy = payload_of()
+    legacy["format"] = legacy.pop("akf_version")
+    source.write_bytes(signed(key, legacy))
     first = activation.import_file(source, home=home, now=NOW, public_key_pem=pem)
     assert (first["result"], first["stored"]) == ("ok", "copied")
+    assert (activation.activation_dir(home) / first["file"]).read_bytes() == source.read_bytes()
     again = activation.import_file(source, home=home, now=NOW, public_key_pem=pem)
     assert (again["stored"], again["file"]) == ("existing", first["file"])
 
@@ -206,7 +209,7 @@ def test_versions_match_the_same_account(key, changes):
     # 別名は照合する OS ユーザーの名前と同じでも許可を与えない。
     account = ACCOUNT | changes
     old = check(key, signed(key, payload_of()), account=account)
-    new = check(key, signed(key, payload_of(format=2, accounts=[record_of(account["name"])])), account=account)
+    new = check(key, signed(key, payload_of(akf_version=2, accounts=[record_of(account["name"])])), account=account)
     assert old == new
     assert new["result"] == ("account_not_listed" if changes else "ok")
 
@@ -214,9 +217,9 @@ def test_versions_match_the_same_account(key, changes):
 def test_target_shape_and_optional_domain(key):
     record = record_of("member-a")
     del record["target"]["domain"]
-    assert check(key, signed(key, payload_of(format=2, accounts=[record])))["result"] == "ok"
+    assert check(key, signed(key, payload_of(akf_version=2, accounts=[record])))["result"] == "ok"
     for invalid in (record | {"group": "x"}, record_of("x", group="x"), record_of("x", name="Taro"), ACCOUNT):
-        assert check(key, signed(key, payload_of(format=2, accounts=[invalid])))["result"] == "account_not_listed"
+        assert check(key, signed(key, payload_of(akf_version=2, accounts=[invalid])))["result"] == "account_not_listed"
     assert check(key, signed(key, payload_of(accounts=[record])))["result"] == "account_not_listed"
 
 
@@ -233,20 +236,23 @@ def test_default_usage_name_matches_index(key, tmp_path, monkeypatch, alias):
         del record["alias"]
     else:
         record["alias"] = alias
-    (store / "new.json").write_bytes(signed(key, payload_of(format=2, accounts=[record])))
+    (store / "new.json").write_bytes(signed(key, payload_of(akf_version=2, accounts=[record])))
     (store / "old.json").write_bytes(signed(key, payload_of()))
     assert activation.usage_name(home=tmp_path, now=NOW, public_key_pem=pem_of(key)) == owner_name()
     assert activation.usage_name(home=tmp_path, now=NOW, public_key_pem="") == owner_name()
 
 
-def test_alias_is_only_for_aggregation(key, tmp_path, monkeypatch):
+@pytest.mark.parametrize("field", ["format", "akf_version"])
+def test_alias_is_only_for_aggregation(key, tmp_path, monkeypatch, field):
     from doggies.commands import conversation_history
     from doggies.commands.index.files import owner_name
 
     first = record_of("member-a")
     first["alias"]["future"] = {"label": "extra"}
     second = record_of("member-a", machine="PC-002", username="A004821")
-    data = signed(key, payload_of(format=2, accounts=[first, second]))
+    payload = payload_of(akf_version=2, accounts=[first, second])
+    payload[field] = payload.pop("akf_version")
+    data = signed(key, payload)
     clients = []
     owners = []
     for account in (ACCOUNT, ACCOUNT | {"machine": "PC-002", "name": "A004821"}):
@@ -281,7 +287,7 @@ def test_only_valid_matching_aliases_compete_by_issue_time_then_name(key, tmp_pa
     def name() -> str:
         return activation.usage_name(home=tmp_path, now=NOW, public_key_pem=pem_of(key))
 
-    bad = payload_of(format=2, accounts=[record_of("invalid")], issued_at=NOW.isoformat())
+    bad = payload_of(akf_version=2, accounts=[record_of("invalid")], issued_at=NOW.isoformat())
     (store / "expired.json").write_bytes(signed(key, bad | {"expires_at": NOW.isoformat()}))
     (store / "future.json").write_bytes(signed(key, bad | {"effective_from": (NOW + timedelta(days=1)).isoformat()}))
     (store / "tampered.json").write_bytes(signed(key, bad).replace(b"invalid", b"modified"))
@@ -289,12 +295,42 @@ def test_only_valid_matching_aliases_compete_by_issue_time_then_name(key, tmp_pa
     assert name() == owner_name()
     records = [record_of("member-z"), record_of("member-b"), record_of("aaa", username="other")]
     options = [
-        payload_of(format=2, accounts=[record_of("aaa")], issued_at="2026-12-01T10:30:00+10:00"),
-        payload_of(format=2, accounts=records),
-        payload_of(format=2, accounts=[record_of("member-c")]),
+        payload_of(akf_version=2, accounts=[record_of("aaa")], issued_at="2026-12-01T10:30:00+10:00"),
+        payload_of(akf_version=2, accounts=records),
+        payload_of(akf_version=2, accounts=[record_of("member-c")]),
     ]
     for order in (options, reversed(options)):
         for i, payload in enumerate(order):
             (store / f"{i}.json").write_bytes(signed(key, payload))
         assert name() == "member-b"
         records.reverse()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_signed_version_fields(key, version):
+    payload = payload_of(akf_version=version)
+    if version == 2:
+        payload["accounts"] = [record_of("member")]
+    legacy = dict(payload)
+    legacy["format"] = legacy.pop("akf_version")
+    for body in (legacy, payload, payload | legacy):
+        assert check(key, signed(key, body))["result"] == "ok"
+
+    # 既存の署名を新名に付け替えることはできない。
+    document = json.loads(signed(key, legacy))
+    document["payload"] = payload
+    assert check(key, json.dumps(document).encode())["result"] == "bad_signature"
+
+
+@pytest.mark.parametrize("invalid", [None, True, 1.0, "1", 3])
+def test_version_never_falls_back_to_other_field(key, invalid):
+    for field, other in (("akf_version", "format"), ("format", "akf_version")):
+        payload = payload_of() | {field: invalid, other: 1}
+        assert check(key, signed(key, payload))["result"] in {"malformed", "unsupported_format"}
+
+
+def test_inconsistent_or_missing_version(key):
+    payload = payload_of()
+    assert check(key, signed(key, payload | {"format": 2}))["result"] == "malformed"
+    del payload["akf_version"]
+    assert check(key, signed(key, payload))["result"] == "unsupported_format"

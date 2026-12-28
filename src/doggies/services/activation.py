@@ -7,14 +7,16 @@ OSS の配布物（slim）と、同梱の CLI を直接使う経路は検証を�
 
 ファイルの形::
 
-    {"payload": {"format": 1, "company": "…", "issued_at": "…", "effective_from": "…", "expires_at": "…",
-                 "contracted_max_accounts": 10, "accounts": [{"os": "windows", "machine": "…", "name": "…"}]},
+    {"payload": {"akf_version": 2, "company": "…", "issued_at": "…", "effective_from": "…", "expires_at": "…",
+                 "contracted_max_accounts": 10,
+                 "accounts": [{"target": {"os": "windows", "machine": "…", "username": "…"}}]},
      "signature": "<base64url>"}
 
 - 署名の対象は ``payload`` だけ。:func:`canonical_payload` の 1 通りの書き方（項目を名前順・空白なし・UTF-8）に
   並べ直してから、ECDSA P-256 / SHA-256 で確かめる。``signature`` は r と s を 32 バイトずつ並べた 64 バイトの
   base64url（Azure Key Vault の ES256 が返す形）。暗号化はしない
 - 時刻（``effective_from``・``expires_at``）は時差つきの ISO 8601。判定はこの PC の時計で行う
+- 版は ``akf_version``。旧名 ``format`` も読み、署名対象のキーは書き換えない。
 - 形式 1 の ``accounts`` は ``os``・``machine``・``name`` が必須、``domain`` が任意。
   書いてある項目がすべて、この PC の値と大文字・小文字を区別せずに一致したら通す。知らない項目がある記録は通さない
 - 形式 2 は各要素の ``target`` だけで照合する。形式 1 の ``name`` は ``target.username``。
@@ -55,8 +57,8 @@ PUBLIC_KEY_ENV = "DOGGIES_ACTIVATION_PUBLIC_KEY"
 #: ``scripts/doggies-desktop.spec`` が ``resolve_repo_root()`` 直下へ同梱する（``build_info.json`` と同じ仕組み）。
 PUBLIC_KEY_FILENAME = "activation_public_key.pem"
 
-#: 読める ``payload.format``。
-FORMATS = (1, 2)
+#: 読める ``payload.akf_version``。
+AKF_VERSIONS = (1, 2)
 
 #: 置き場に写すファイルの大きさの上限（バイト）。名簿が数千件でも収まる。
 MAX_BYTES = 1024 * 1024
@@ -174,6 +176,18 @@ def check_bytes(
     return result
 
 
+def _akf_version(payload: dict[str, Any]) -> int | dict[str, Any]:
+    """署名対象を変えずに、対応する版または検証エラーを返す。"""
+    field = "akf_version" if "akf_version" in payload else "format"
+    version = payload.get(field)
+    if type(version) is not int or version not in AKF_VERSIONS:
+        return {"result": "unsupported_format", field: version}
+    # 旧版と新版で照合規則が変わる二重指定を許さない。True や 1.0 も整数と区別する。
+    if "format" in payload and (type(payload["format"]) is not int or payload["format"] != version):
+        return {"result": "malformed"}
+    return version
+
+
 def _check(
     data: bytes, *, account: dict[str, str], now: datetime, public_key_pem: str | None
 ) -> tuple[dict[str, Any], list[str]]:
@@ -187,9 +201,9 @@ def _check(
     signature = document.get("signature") if isinstance(document, dict) else None
     if not isinstance(payload, dict) or not isinstance(signature, str):
         return {"result": "malformed"}, []
-    version = payload.get("format")
-    if type(version) is not int or version not in FORMATS:
-        return {"result": "unsupported_format", "format": payload.get("format")}, []
+    version = _akf_version(payload)
+    if isinstance(version, dict):
+        return version, []
     if not pem.strip():
         return {"result": "public_key_missing"}, []
     if not _signature_valid(payload, signature, pem):
