@@ -326,7 +326,7 @@ def test_signed_version_fields(key, version):
 def test_version_never_falls_back_to_other_field(key, invalid):
     for field, other in (("akf_version", "format"), ("format", "akf_version")):
         payload = payload_of() | {field: invalid, other: 1}
-        assert check(key, signed(key, payload))["result"] in {"malformed", "unsupported_format"}
+        assert check(key, signed(key, payload)) == {"result": "malformed"}
 
 
 def test_inconsistent_or_missing_version(key):
@@ -334,3 +334,10 @@ def test_inconsistent_or_missing_version(key):
     assert check(key, signed(key, payload | {"format": 2}))["result"] == "malformed"
     del payload["akf_version"]
     assert check(key, signed(key, payload))["result"] == "unsupported_format"
+
+
+@pytest.mark.parametrize("field", ["format", "akf_version"])
+@pytest.mark.parametrize("value", [None, True, 1.0, "1", 3, {"name": "非公開の入力"}])
+def test_invalid_version_does_not_echo_unverified_input(key, field, value):
+    document = {"payload": {field: value}, "signature": ""}
+    assert check(key, json.dumps(document).encode()) == {"result": "unsupported_format"}
