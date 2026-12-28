@@ -24,7 +24,9 @@ fat のインストーラ（本体と依存を 1 つに固めた、配布者が�
   - `unreadable` → 読めない。ファイルが無い、リンクである、1 MiB を超える、OS が読ませない。
   - `malformed` → JSON でない、`payload` と `signature` が無い、時刻が時差つきの ISO 8601 でない、`accounts` が配列でない。
     メールやチャットで本文に貼られたものを保存し直すと起きる。受け取ったファイルをそのまま使う。
-  - `unsupported_format` → `payload.format` がこの版で読める値（1 または 2）でない。アプリの版が古い。
+    版の新旧両方の項目がある場合は、同じ整数かどうかも確認する。
+  - `unsupported_format` → `payload.akf_version`（旧名 `payload.format`）がないか、
+    対応する整数（1 または 2）でない。発行元に版とアプリの対応を確認する。
   - `public_key_missing` → このビルドに検証用の公開鍵が入っていない。公開鍵はソースに無く、fat を作る配布者がビルド時に
     env `DOGGIES_ACTIVATION_PUBLIC_KEY` で渡し、同梱 core の `activation_public_key.pem` に焼き込む。配布物の作り方の
     誤りで、利用者の操作では直らない。開発の実行（`make desktop-dev`）では、起動時の同じ env を読む。
