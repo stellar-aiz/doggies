@@ -246,7 +246,6 @@ _PERMISSION_MODES = {
     "doberman-bury": "default",
     "project-restructure": "default",
     "chat-title": "default",
-    "chat-discover": "default",
     "shepherd-backyard-chat": "default",
     "shepherd-correct": "acceptEdits",
     "shepherd-doctor": "default",

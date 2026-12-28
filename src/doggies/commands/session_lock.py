@@ -375,7 +375,6 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
 # The third column: on Windows the lock lives in this folder of the user's local area instead
 # (#201, #204, #203). Only ``_lock_place`` reads the second and third columns.
 _SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str]] = {
-    "usage-report": (re.compile(r"[0-9a-f]{64}\Z"), Path("usage-reports"), "usage-report"),
     "usage": (re.compile(r"[0-9a-f]{32}\Z"), Path(".doggies/usage"), "usage"),
     "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), "husky"),
     "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), "doberman"),

@@ -24,9 +24,10 @@ from pathlib import Path
 import jsonschema
 
 from doggies.commands import chat_stages
-from doggies.commands.structured_chat import StructuredChatContext
+from doggies.domain.common.ports import EffortLevel, PermissionPolicy, current_effort_hint
 from doggies.domain.common.telemetry import record_turn_metrics
 from doggies.services.llm.factory import resolve as resolve_backend
+from doggies.services.llm.ports import StageSpec
 from doggies.services.runlog import current_runlog
 
 # 生成に許す時間。超えたら諦めて本体ターンへ進む。2026-09-06 の実測（haiku・Claude CLI）では
@@ -78,6 +79,42 @@ def fallback_title(prompt: str) -> str:
     return text[:FALLBACK_MAX] + "…" if len(text) > FALLBACK_MAX else text
 
 
+class _TitleStageContext:
+    """``chat-title`` stage の ``StageContext``。ツール無し・title 1 項目の構造化出力。"""
+
+    def __init__(self, *, cwd: Path, spec: StageSpec, backend_name: str) -> None:
+        self._cwd = cwd
+        self._spec = spec
+        self._backend_name = backend_name
+
+    def cwd(self) -> str:
+        return str(self._cwd)
+
+    def model_hint(self) -> str | None:
+        return None
+
+    def effort_hint(self) -> EffortLevel | None:
+        return current_effort_hint()
+
+    def system_prompt(self) -> str:
+        return self._spec.system_prompt
+
+    def allowed_tools(self) -> tuple[str, ...]:
+        return self._spec.allowed_tools
+
+    def permission_policy(self) -> PermissionPolicy:
+        return self._spec.permission_policy
+
+    def extra_args(self) -> dict[str, str | None]:
+        return {}
+
+    def output_schema(self) -> dict:
+        return _TITLE_SCHEMA
+
+    def env(self) -> dict[str, str]:
+        return {}
+
+
 def user_turn(prompt: str) -> str:
     """title stage へ渡す user turn。依頼文を見出しの下に置き、行頭を ``/`` にしない。
 
@@ -122,7 +159,7 @@ async def generate(
     実装（husky chat）では title 側の id を誤記録してしまう。
     """
     spec = chat_stages.CHAT_TITLE
-    ctx = StructuredChatContext(cwd=cwd, spec=spec, schema=_TITLE_SCHEMA)
+    ctx = _TitleStageContext(cwd=cwd, spec=spec, backend_name=backend_name)
 
     async def one_turn():
         # backend の open（CLI 子の起動・初期化）も timeout の内側に置く。未ログイン等で

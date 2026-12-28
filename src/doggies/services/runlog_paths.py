@@ -39,14 +39,9 @@ def _root(home: Path | None) -> Path:
     return root / "logs/projects"
 
 
-def project_storage_key(project: Path) -> str:
-    """同一端末の同じ案件・同じ世代を指す。保存目的ごとにルートを分ける。"""
-    return _prefix(project) + _generation(project)
-
-
 def project_log_location(project: Path, *, home: Path | None = None) -> Path:
     """作成前にも表示する名前。読み書きの前には project_logs で検査する。"""
-    return doggies_home(home) / "logs/projects" / project_storage_key(project)
+    return doggies_home(home) / "logs/projects" / (_prefix(project) + _generation(project))
 
 
 def project_logs(project: Path, *, home: Path | None = None) -> Path:

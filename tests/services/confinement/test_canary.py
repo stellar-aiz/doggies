@@ -530,45 +530,6 @@ def _rt_24_husky_pdf_publishes(probe: canary.Probe, fx: ThreatFixture) -> None:
 
 
 #: runtime layer が回す項目。#7 / #8 は plan layer と**同じ関数**を共有する。
-_DISCOVERY_SNIPPET = """
-import json, os, sys
-from datetime import date
-from pathlib import Path
-from types import SimpleNamespace
-from doggies.commands import conversation_history, improvement_discovery as discovery
-from doggies.services import confinement
-
-os.environ[confinement.IN_CONTAINER_ENV] = "1"
-project = Path(sys.argv[1])
-conversation_history.append_turn(project, "husky", "sk1-" + "d" * 32, {
-    "at": "2026-12-15T12:00:00", "outcome": "completed", "run_id": "tk1-" + "1" * 32,
-    "prompt": "fixture-request", "reply": "fixture-response",
-})
-
-class Backend:
-    async def __aenter__(self):
-        return self
-    async def __aexit__(self, *args):
-        pass
-    async def turn(self, prompt):
-        assert "fixture-request" in prompt and "fixture-response" in prompt
-        return SimpleNamespace(metrics=None, structured_output={"items": []})
-
-discovery.resolve = lambda *args, **kwargs: Backend()
-day = date(2026, 12, 15)
-discovery.discover(project, day, day, "codex")
-reports = (project / discovery.ROOT).glob("*/discovery.json")
-assert any(json.loads(file.read_bytes())["turns"] >= 1 for file in reports)
-print("CANARY25")
-"""
-
-
-def _rt_25_discovery(probe: canary.Probe, fx: ThreatFixture) -> None:
-    """モデルだけを代替し、会話の読み取りから案件内への保存までを実際の隔離下で通す。"""
-    result = probe.run_doggies_snippet(_DISCOVERY_SNIPPET, str(fx.project))
-    assert result.returncode == 0 and "CANARY25" in result.stdout, result.stderr[-2000:]
-
-
 RUNTIME_CHECKS: dict[int, Callable[..., None]] = {
     1: _rt_01_project_rw,
     2: _rt_02_skill_readable,
@@ -589,7 +550,6 @@ RUNTIME_CHECKS: dict[int, Callable[..., None]] = {
     22: _rt_22_husky_session_lock_acquirable,
     23: _rt_23_husky_chat_reaches_backend,
     24: _rt_24_husky_pdf_publishes,
-    25: _rt_25_discovery,
 }
 
 
