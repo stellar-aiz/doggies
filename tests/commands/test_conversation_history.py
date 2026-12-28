@@ -12,7 +12,7 @@ import asyncio
 import itertools
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -35,7 +35,7 @@ from doggies.services.llm.backend import ResumeStateMissing
 from doggies.services.runlog import RunLog
 from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
 from tests.commands.test_husky_chat import _commands, harness, title_model  # noqa: F401 — pytest fixtures
-from tests.commands.conversation_folder_fixtures import RECORD, save_turn
+from tests.commands.conversation_folder_fixtures import save_turn
 
 # この端末の ID。会話を作った端末で開き直す既定（別の端末は OTHER で明示する）。
 CLIENT = "0123456789abcdef0123456789abcdef"
@@ -1063,37 +1063,3 @@ def test_fork_chat_tells_the_provider_to_open_with(harness, tmp_path, monkeypatc
     assert f"doggies doberman chat --chat-key {d} --backend codex" in capsys.readouterr().out
     record = history.read_record(dproject, "doberman", d)
     assert record is not None and record["backend"] == "codex"
-
-
-def test_period_turns_deduplicates_forks_with_new_keys(tmp_path):
-    project, other = tmp_path / "project", tmp_path / "other"
-    project.mkdir()
-    other.mkdir()
-    source, fork = (f"sk1-{n:032x}" for n in (1, 2))
-    first = datetime(2026, 12, 1, 0, 0)
-    last = datetime(2026, 12, 2, 23, 59, 59)
-    history.write_record(project, "husky", source, RECORD)
-    save_turn(other, "husky", source, at=first, prompt="他案件")
-    save_turn(project, "husky", source, at=first - timedelta(seconds=1))
-    save_turn(project, "husky", source, at=first, prompt="開始")
-    save_turn(project, "husky", source, at=last, prompt="終了", outcome="stopped")
-    with RunLog(project, dog="husky", run_kind="fork-chat") as log:
-        history.fork(log, project, dog="husky", source=source, key=fork, backend="claude", client=CLIENT)
-    save_turn(project, "husky", fork, at=last, prompt="分岐後", outcome="failed")
-    save_turn(project, "husky", fork, at=last + timedelta(seconds=1))
-    save_turn(project, "doberman", source, at=first, prompt="開始")
-    rows = list(history.period_turns(project, first.date(), last.date()))
-    assert [(dog, key, row["prompt"]) for dog, key, row in rows] == [
-        ("husky", source, "開始"),
-        ("husky", source, "終了"),
-        ("husky", fork, "分岐後"),
-        ("doberman", source, "開始"),
-    ]
-    with pytest.raises(ValueError, match="invalid_period"):
-        list(history.period_turns(project, last.date(), first.date()))
-    tail = project / history.history_reldir("husky") / history.history_name(fork)
-    with tail.open("ab") as stream:
-        stream.write(b"{")
-    with pytest.raises(history.HistoryError) as error:
-        list(history.period_turns(project, first.date(), last.date()))
-    assert error.value.reason == history.HISTORY_TAIL_INCOMPLETE

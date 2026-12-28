@@ -150,10 +150,6 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "session tmp（``$CLAUDE_CONFIG_DIR``）を使う。edit_turn は本体ターンの**前**に直列、"
         "session は最初の答えの**後**に並走（別 session_id なので会話には混ざらない）",
     ),
-    "improvement_discovery.py": Entrypoint(
-        "always",
-        "改善要件の探索は discover が隔離した子でのみモデルを起動する。提供文の確認はモデルを使わない。",
-    ),
     "project_restructure.py": Entrypoint(
         "always",
         "``project import --restructure`` の整理プラン生成（#1906）。``run_plan`` が "
@@ -252,7 +248,6 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "する。**子が会話の寿命で生き続ける最初の husky 経路**（listen worker と同じく長寿命 foreground）で、"
         "stdin の JSON 行で複数ターンを受ける"
     ),
-    "improvement_discovery.py": "対象案件の履歴から未知の改善要件を抽出する処理だけを隔離する（#561）。",
     "project_restructure.py": (
         "``run_plan`` が ``reexec_confined`` で ``project restructure-plan`` として自分を再実行する（#1906）。"
         "**犬ではない実行主体（``doggies project`` サーフェス）で初めて confined になった経路**であり、"
@@ -310,7 +305,6 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "shepherd/post_meeting.py": _SMOKE_PENDING,
     "shepherd/post_meeting_diagram.py": _SMOKE_PENDING,
     "doberman/chat.py": _SMOKE_PENDING,
-    "improvement_discovery.py": 25,
     "project_restructure.py": _SMOKE_PENDING,
     "doberman/index_proposal.py": _SMOKE_PENDING,
     "doberman/patrol.py": _SMOKE_PENDING,

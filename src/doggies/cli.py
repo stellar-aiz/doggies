@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,8 +21,6 @@ from doggies.commands.shepherd.recordings import (
     post_meeting_minutes_cmd,
     regenerate_minutes_cmd,
 )
-from doggies.commands.improvement_review import review as review_improvements
-from doggies.commands.usage_report import usage_report_cmd
 from doggies.commands.wire_errors import WireErrorCommand
 from doggies.domain.common.ports import EffortLevel, set_effort_hint
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
@@ -86,10 +83,6 @@ def cli(ctx: click.Context) -> None:
         # 設定と台帳を移せなければ止める（続けると空の台帳ができ、旧の台帳が置き去りになる。#3519）
         if stopping := store_migration.stopping(records):
             raise click.ClickException(store_migration.stop_message(stopping))
-
-
-cli.add_command(usage_report_cmd)
-cli.add_command(review_improvements)
 
 
 class BackendUnavailable(click.ClickException):
@@ -864,30 +857,6 @@ def connector_setup_cmd(name: str, project_dir: str, to_org: bool, ask_all: bool
     from doggies.commands.connector import run_setup
 
     _sys.exit(run_setup(name, _Path(project_dir).resolve(), to_org=to_org, ask_all=ask_all))
-
-
-@cli.command("improvements")
-@click.option("--dir", "project", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--from", "start", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="開始日を含む。")
-@click.option("--to", "end", type=click.DateTime(formats=["%Y-%m-%d"]), required=True, help="終了日を含む。")
-@click.option(
-    "--discover",
-    is_flag=True,
-    help="対象期間の依頼と応答を指定の言語モデルに渡し、未分類の改善要件を案件内で探索する。",
-)
-@_BACKEND_OPTION
-@_EFFORT_OPTION
-def improvements_cmd(project: Path, start: datetime, end: datetime, discover: bool, backend_name: str | None) -> None:
-    """通常は固定の4分類で照合する。--discover では会話を言語モデルに渡して未知の要件を探す。"""
-    if discover:
-        from doggies.commands.improvement_discovery import discover as explore
-
-        backend = _resolve_backend(backend_name, project, stages=("chat-discover",))
-        explore(project.resolve(), start.date(), end.date(), backend)
-        return
-    from doggies.commands.improvements import run
-
-    run(project, start.date(), end.date())
 
 
 @cli.command("list-tree")
