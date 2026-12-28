@@ -39,7 +39,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -176,15 +176,15 @@ def check_bytes(
     return result
 
 
-def _akf_version(payload: dict[str, Any]) -> int | dict[str, Any]:
-    """署名対象を変えずに、対応する版または検証エラーを返す。"""
-    field = "akf_version" if "akf_version" in payload else "format"
-    version = payload.get(field)
+def _akf_version(payload: dict[str, Any]) -> int | Literal["malformed", "unsupported_format"]:
+    """署名対象に手を加えず、対応する版か固定の失敗理由だけを返す。"""
+    version = payload.get("akf_version", payload.get("format"))
+    if "akf_version" in payload and "format" in payload:
+        legacy = payload["format"]
+        if type(version) is not int or type(legacy) is not int or version != legacy:
+            return "malformed"
     if type(version) is not int or version not in AKF_VERSIONS:
-        return {"result": "unsupported_format", field: version}
-    # 旧版と新版で照合規則が変わる二重指定を許さない。True や 1.0 も整数と区別する。
-    if "format" in payload and (type(payload["format"]) is not int or payload["format"] != version):
-        return {"result": "malformed"}
+        return "unsupported_format"
     return version
 
 
@@ -202,8 +202,8 @@ def _check(
     if not isinstance(payload, dict) or not isinstance(signature, str):
         return {"result": "malformed"}, []
     version = _akf_version(payload)
-    if isinstance(version, dict):
-        return version, []
+    if isinstance(version, str):
+        return {"result": version}, []
     if not pem.strip():
         return {"result": "public_key_missing"}, []
     if not _signature_valid(payload, signature, pem):
