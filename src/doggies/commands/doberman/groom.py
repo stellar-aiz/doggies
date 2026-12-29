@@ -31,7 +31,7 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 
 会議フォルダの規則 1〜3 は、調査・手動の削除では対象の種類と安全則だけで決め、議事録や文字起こしは読まない
 （Issue #567）。保存期間は自動整備だけが守る: 案件の設定 ``doberman.auto_delete_recordings`` が ON（未設定を含む）で、
-会議の日時から 30 日以上経ったものだけを消す（``_retention``）。外したものは ``groom_kept`` の ``permission_required``
+会議の日時から 30 日以上経ったものだけを消す（``_auto_hold``）。外したものは ``groom_kept`` の ``permission_required``
 （設定が OFF）か ``too_recent`` で残す。自動の適用も会議のロックの下でこの条件を調べ直す。
 経過日数はフォルダ名の日時で数え、更新日時は使わない（同期後はあてにならない）。日数と件数は設定項目にしない。
 
@@ -248,16 +248,21 @@ def _entry_state(session: Path, rule: int, name: str) -> str | None:
     return None
 
 
-def _retention(project: Path, rule: int, session: str, now: datetime) -> str | None:
-    """自動整備がこの対象を消してよいか（``recording_retention`` の規則だけ）。だめなら理由名（Issue #567）。
+def _auto_hold(project: Path, rule: int, key: str, now: datetime) -> str | None:
+    """自動整備がこの対象を残す理由名。消してよければ None。自動で消すかの判断はここだけで決める（Issue #567）。
 
-    案件の設定が OFF なら ``permission_required``、会議の日時が読めないか 30 日未満なら ``too_recent``。
+    ``key`` は ``_target`` が読んだ会議か犬の名前。``auto_policy`` が manual なら ``manual_only``。
+    recording_retention は、案件の設定が OFF なら ``permission_required``、会議の日時が読めないか 30 日未満なら
+    ``too_recent``。
     """
-    if RULES[rule].auto_policy != "recording_retention":
+    policy = RULES[rule].auto_policy
+    if policy == "manual":
+        return "manual_only"
+    if policy == "automatic":
         return None
     if project_settings.get_value(project, "doberman.auto_delete_recordings") not in (None, "true"):
         return "permission_required"
-    stamp = stamp_from_name(session)
+    stamp = stamp_from_name(key)
     if stamp is None or now - stamp < MIN_AGE:
         return "too_recent"
     return None
@@ -718,6 +723,9 @@ def _apply_one(
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
     if rule is None or target is None:
         return "kept", {**entry, "reason": "path_not_allowed"}
+    # 会議フォルダの規則はロックの下で調べる（``_apply_local``）。ほかはここで自動の条件を調べる。
+    if automatic and RULES[rule].unit != "sessions" and (hold := _auto_hold(project, rule, target[0], now)):
+        return "kept", {**entry, "reason": hold}
     if rule == retired_pages.RULE:
         return retired_pages.inspect_page(project, target[0], confirmed, ident)
     if rule == CONVERSATION:
@@ -750,7 +758,7 @@ def _apply_local(
             with session_lock.acquire_meeting_lock(project, key):
                 state = _entry_state(project / _parent(rule, key), rule, name)
                 if state is None and automatic:  # 自動整備は保存期間もロックの下で調べ直す（Issue #567）
-                    state = _retention(project, rule, key, now)
+                    state = _auto_hold(project, rule, key, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
                 size = _delete(project, _parent(rule, key), name, directory=RULES[rule].directory)
@@ -772,7 +780,8 @@ def apply(
 ) -> dict:
     """選ばれた id だけを、形と条件を調べ直してから消す。同じ id は入力の順で 1 回。``only`` が空なら何も消さない。
 
-    ``automatic`` は自動整備の適用で、会議フォルダの規則は保存期間（``_retention``）も調べ直す。
+    ``automatic`` は自動整備の適用で、自動で消してよいか（``_auto_hold``）も調べ直す。
+    会議フォルダの規則はロックの下で調べる。
     """
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
@@ -875,13 +884,11 @@ def automatic(
         candidates, _, _ = scan(project, log=log, now=now)
         selected = []
         for item in candidates:
-            policy = RULES[item["rule"]].auto_policy
-            if policy == "manual":
-                reason: str | None = "manual_only"
-            elif policy == "recording_retention":
-                reason = _retention(project, item["rule"], item["id"].split(":")[1], now)  # r{規則}:{会議}:{名前}
+            rule, target = _target(project, item["id"])
+            if rule is None or target is None:
+                reason: str | None = "path_not_allowed"
             else:
-                reason = None
+                reason = _auto_hold(project, rule, target[0], now)
             if reason is None:
                 selected.append(item["id"])
             else:

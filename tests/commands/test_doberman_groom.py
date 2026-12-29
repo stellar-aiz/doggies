@@ -335,15 +335,16 @@ def test_automatic_rechecks_lock_links_and_retention_under_the_lock(tmp_path, mo
     assert kept == {f"r3:{busy.name}:audio.wav": "session_busy", f"r3:{linked.name}:audio.wav": "linked_entry"}
     assert (busy / "audio.wav").is_file() and os.path.lexists(linked / "audio.wav") and outside.is_dir()
     assert not (old / "audio.wav").exists()
-    # 走査の後に設定が OFF になった・会議の日時が読めない id は、自動の適用で消さない
+    # 走査の後に設定が OFF になった・会議の日時が読めない・手動だけの規則の id は、自動の適用で消さない
     off = _session(project, _ts(now, 43), minutes=False)
     project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
-    ids = (f"r3:{off.name}:audio.wav", "r3:20261399-999999:audio.wav")
+    ids = (f"r3:{off.name}:audio.wav", "r3:20261399-999999:audio.wav", f"r6:minutes:{'0' * 64}")
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         report = real_apply(project, ids, log=log, automatic=True)
     assert {item["id"]: item["reason"] for item in report["kept"]} == {
         ids[0]: "permission_required",
         ids[1]: "path_not_allowed",
+        ids[2]: "manual_only",
     }
     assert (off / "audio.wav").is_file()
 
