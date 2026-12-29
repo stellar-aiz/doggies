@@ -1,5 +1,6 @@
 """#519 日英の失敗区間の再試行、欠落の明示と再開。"""
 
+import os
 import wave
 
 import numpy as np
@@ -88,5 +89,9 @@ def test_same_size_corruption_is_detected(tmp_path):
     assert model_state(model, path) == ModelState.MISSING
     path.write_bytes(b"1234")
     assert model_state(model, path) == ModelState.READY
+    ready = path.stat()
     path.write_bytes(b"4321")
+    # 照合の結果は (inode, 時刻, 大きさ) で覚えている。Windows の時刻は時計の刻み（約 15.6 ms）でしか進まず、
+    # 続けて書くと同じ時刻になりうる。実際の破損は確かめた後に起きるので、時刻を進めてそれを表す（#576）。
+    os.utime(path, ns=(ready.st_atime_ns, ready.st_mtime_ns + 1_000_000_000))
     assert model_state(model, path) == ModelState.INCOMPLETE
