@@ -124,7 +124,7 @@ def _prepare(cwd: Path, env: dict[str, str], *args: str) -> subprocess.Completed
 
 def _builds(env: dict[str, str]) -> int:
     log = Path(env["UV_LOG"])
-    return len(log.read_text().splitlines()) if log.exists() else 0
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
 
 
 @needs_posix
@@ -136,7 +136,7 @@ def test_prepare_builds_when_absent(main: Path, env: dict[str, str]) -> None:
     assert _builds(env) == 1
     # CI と同じ spec を、既存の出力を確かめずに置き換える形で呼ぶ。
     assert "pyinstaller --noconfirm --distpath dist --workpath build scripts/doggies-desktop.spec" in (
-        Path(env["UV_LOG"]).read_text()
+        Path(env["UV_LOG"]).read_text(encoding="utf-8")
     )
 
 

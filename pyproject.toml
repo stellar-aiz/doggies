@@ -127,7 +127,12 @@ line-length = 120
 exclude = ["core/skills/**/scripts/*.py", "core/skills/husky/basic/consulting-slides/**"]
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "C90"]
+select = ["E", "F", "B", "C90", "PLW1514"]
+# PLW1514（unspecified-encoding）は preview の規則なので preview を有効にする。日本語の Windows では
+# encoding を省いた open / read_text / write_text が cp932 になり、日本語を含むファイルを壊す（#597）。
+# explicit-preview-rules により、preview の規則は select に名前を書いたものだけが有効になる。
+preview = true
+explicit-preview-rules = true
 
 [tool.ruff.lint.mccabe]
 # ruff default は 10。コミュニティ標準も 10〜15。
