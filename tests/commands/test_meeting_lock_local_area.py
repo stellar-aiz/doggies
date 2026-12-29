@@ -29,7 +29,7 @@ from doggies.cli import cli
 from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
 from doggies.commands.shepherd import session_guard
-from tests.commands.conftest import read_runlog_events
+from tests.commands.conftest import read_runlog_events, take_after_kill
 
 TS = "20261014-103000"
 OTHER_TS = "20261015-103000"
@@ -259,7 +259,7 @@ def test_killed_holder_releases_without_manual_cleanup(tmp_path, local):
     finally:
         holder.kill()
         holder.wait(30)
-    with session_guard.acquire_session(project, TS):
+    with take_after_kill(lambda: session_guard.acquire_session(project, TS), session_guard.SessionBusy):
         pass
     assert _locks(project) == []
 

@@ -183,7 +183,8 @@ delayed.run_child(directory, args['--run-id'], int(args['--minutes']), args['--p
         child = delayed.DelayedProcess(tmp_path, 8, lambda: snapshot["sources"], lambda _: None)
         await child.start()
         try:
-            async with asyncio.timeout(10):
+            # 子（Python と doggies の読み込み）の起動は、並列で回すと 10 秒を超えることがある（#576）。
+            async with asyncio.timeout(60):
                 while not (tmp_path / "second-interval-started").exists():
                     await asyncio.sleep(0.02)
                 if ending == "abnormal":

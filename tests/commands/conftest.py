@@ -6,8 +6,10 @@ import asyncio
 import io
 import json
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable, TypeVar
 
 import pytest
 
@@ -41,6 +43,25 @@ def cp932_console():
         for wrapper in (out, err):
             wrapper.flush()
             wrapper.detach()  # GC 時の close で BytesIO まで閉じさせない（with の外でも読める）
+
+
+_T = TypeVar("_T")
+
+
+def take_after_kill(take: Callable[[], _T], busy: type[Exception], timeout: float = 10.0) -> _T:
+    """強制終了した持ち主のロックを、手で消さずに取り直す。取れるまで ``timeout`` 秒だけ待つ。
+
+    Windows は、終わったプロセスのロックをすぐには外さないことがある（解放の時期は OS の資源次第と
+    ``LockFileEx`` の仕様にある）。並列で回すと持ち主を止めた直後は ``busy`` になりうる（#576）。
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return take()
+        except busy:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def read_runlog_events(runlog_dir: Path) -> list[dict]:

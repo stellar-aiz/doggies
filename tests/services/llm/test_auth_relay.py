@@ -313,6 +313,78 @@ def test_refresh_cancellation_stops_the_updater(case, tmp_path):
         timer.join()
 
 
+def _relay_events(log: RunLog) -> list[dict]:
+    if not log.events_path.exists():
+        return []
+    rows = [json.loads(line) for line in log.events_path.read_text(encoding="utf-8").splitlines()]
+    return [row["payload"] for row in rows if row["event"] == auth_relay.EVENT]
+
+
+def test_refresh_retries_removing_a_work_directory_still_held(case, tmp_path, monkeypatch):
+    """#576: 更新器を止めた直後に Windows が作業ディレクトリを掴んでいても、やり直して消す。例外にしない。"""
+    works: list[Path] = []
+    real_rmtree = auth_relay.shutil.rmtree
+
+    def held_twice(path):
+        works.append(Path(path))
+        if len(works) <= 2:
+            raise PermissionError(32, "being used by another process", str(path))
+        real_rmtree(path)
+
+    monkeypatch.setattr(auth_relay.shutil, "rmtree", held_twice)
+    monkeypatch.setattr(auth_relay, "CLEANUP_INTERVAL_SECONDS", 0)
+    provider = dataclasses.replace(case.provider, updater=lambda work: None)
+    with RunLog(cwd=tmp_path, dog="husky", run_kind="chat") as log:
+        assert auth_relay.refresh(provider, "", threading.Event()) == "cli_missing"
+    assert len(works) == 3 and not works[0].exists()
+    assert _relay_events(log) == []
+
+
+def test_refresh_keeps_its_outcome_and_names_a_work_directory_it_cannot_remove(case, tmp_path, monkeypatch):
+    """#576: やり直しても消せなければ、更新の outcome は変えずに ``work_cleanup_failed`` を残す。"""
+    works: list[Path] = []
+
+    def held(path):
+        works.append(Path(path))
+        raise PermissionError(32, "being used by another process", str(path))
+
+    monkeypatch.setattr(auth_relay.shutil, "rmtree", held)
+    monkeypatch.setattr(auth_relay, "CLEANUP_INTERVAL_SECONDS", 0)
+    provider = dataclasses.replace(case.provider, updater=lambda work: None)
+    with RunLog(cwd=tmp_path, dog="husky", run_kind="chat") as log:
+        assert auth_relay.refresh(provider, "", threading.Event()) == "cli_missing"
+    monkeypatch.undo()
+    assert len(works) == auth_relay.CLEANUP_ATTEMPTS
+    works[0].rmdir()
+    assert _relay_events(log) == [
+        {"provider": case.provider.name, "outcome": "work_cleanup_failed", "route": "host_subscription"}
+    ]
+
+
+def test_watch_thread_records_into_the_callers_runlog(home, case, tmp_path, monkeypatch):
+    """#576: 見張りのスレッドで呼ぶ更新（後片付けの記録）も、呼び出し側の RunLog に残る。"""
+    store = _Store(case.credentials("A"))
+    refreshed = threading.Event()
+
+    def refresher(provider, before, stop):
+        auth_relay.emit(provider.name, "work_cleanup_failed")
+        refreshed.set()
+        return "cancelled"
+
+    monkeypatch.setattr(auth_relay, "POLL_SECONDS", 0.01)
+    with RunLog(cwd=tmp_path, dog="husky", run_kind="chat") as log:
+        relay = _relay(home, case, store, refresher)
+        relay.start()
+        store.raw = case.credentials("A", exp_in=10)
+        try:
+            assert refreshed.wait(30)
+        finally:
+            relay.close()
+    assert {"provider": case.provider.name, "outcome": "work_cleanup_failed", "route": "host_subscription"} in (
+        _relay_events(log)
+    )
+
+
 def test_refresh_without_cli(case):
     provider = dataclasses.replace(case.provider, updater=lambda work: None)
     assert auth_relay.refresh(provider, "", threading.Event()) == "cli_missing"
