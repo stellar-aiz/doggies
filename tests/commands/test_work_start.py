@@ -40,7 +40,7 @@ def _work(project: Path, name: str, tag: str | None = None, delivered: tuple[int
         outputs.mkdir(parents=True, exist_ok=True)
         (outputs / "成果物.md").write_text("納品", encoding="utf-8")
     if tag is not None:
-        (folder / "TAG.md").write_text(tag, encoding="utf-8")
+        (folder / "TAG.md").write_text(tag, encoding="utf-8", newline="")
     return folder
 
 
@@ -64,7 +64,7 @@ def _tag(folder: Path) -> dict:
 def _routine(project: Path, name: str, text: str) -> Path:
     path = project / "3_Work" / "Routine" / name / "SKILL.md"
     path.parent.mkdir(parents=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="")
     return path
 
 

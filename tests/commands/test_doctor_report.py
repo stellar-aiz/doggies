@@ -43,7 +43,7 @@ def test_zip_only_contains_reviewed_diagnostics_and_real_frames(tmp_path, monkey
             log.event_sync("backend_failure", reason="connect_failed", error_type="secret-exception")
             log.write_summary(private_note="secret-note", path=str(tmp_path))
             RunLog(cwd=project, dog="husky", run_kind="secret/exception")
-    raw = json.loads(log.summary_path.read_text())
+    raw = json.loads(log.summary_path.read_text(encoding="utf-8"))
     raw["trace_frames"].append({"module": "doggies.cli", "function": "private_function", "line": 42})
     raw["trace_frames"][0]["locals"] = "secret-local"
     log.summary_path.write_text(json.dumps(raw))

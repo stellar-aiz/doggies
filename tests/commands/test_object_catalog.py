@@ -93,7 +93,7 @@ def test_ambiguous_history(project, monkeypatch, conflict):
     assert files.published(project, OWNER) == before
     assert files.published(project, "two@local") == other
     assert any(
-        '"conflict"' in p.read_text() if conflict else '"no_history"' in p.read_text()
+        '"conflict"' in p.read_text(encoding="utf-8") if conflict else '"no_history"' in p.read_text(encoding="utf-8")
         for p in project_logs(project).rglob("events.jsonl")
     )
 
@@ -101,7 +101,7 @@ def test_ambiguous_history(project, monkeypatch, conflict):
 def test_target_keeps_other_kinds_and_publication_failure(project, monkeypatch):
     note = project / "1_Communication/Minutes/a.md"
     note.parent.mkdir(parents=True)
-    note.write_text(f"---\nid: {new_id('minutes')}\n---\n# 件名")
+    note.write_text(f"---\nid: {new_id('minutes')}\n---\n# 件名", encoding="utf-8")
     patrol(project)
     before = query(project)
     assert len(before) == 1

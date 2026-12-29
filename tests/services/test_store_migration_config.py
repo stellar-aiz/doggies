@@ -139,7 +139,7 @@ class TestEntry:
 
         assert result.exit_code == 0, result.output
         assert result.stderr.count("を移しました（#3519）") == len(store_migration.CONFIG_ITEMS)
-        assert str(project) in result.stdout
+        assert json.dumps(str(project)) in result.stdout  # JSON の出力では、Windows のパスの区切りがエスケープされる
         assert not _legacy(home).exists()
         again = CliRunner().invoke(cli, ["project", "list", "--json"])
         assert "移し" not in again.stderr

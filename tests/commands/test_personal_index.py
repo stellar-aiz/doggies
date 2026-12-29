@@ -131,7 +131,7 @@ def test_cite_does_not_guess_when_book_names_collide(project):
     req["catalog"]["sales"]["sources"].extend(books)
     version = invoke("apply", data=req)["version"]
     result = invoke("cite", "sales", version, SOURCE, "L1")
-    assert result["value"] == Path(SOURCE).read_text()
+    assert result["value"] == Path(SOURCE).read_text(encoding="utf-8")
     assert "amount" not in result and "book" not in result
 
 

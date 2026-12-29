@@ -9,3 +9,5 @@ core/skills/husky/basic/bpmn-flow-chart/assets/examples/** text eol=lf
 scripts/licenses/*.txt text eol=lf
 # シェルスクリプト（git hook の本体を含む、#3046）。core.autocrlf=true の Windows でも CR で落ちないよう LF で取り出す。
 scripts/*.sh text eol=lf
+# 試験用の PDF（#574）は `\n` をバイトで探すので、core.autocrlf=true の Windows でも改行を書き換えずに取り出す。
+tests/fixtures/pdf/*.pdf binary
