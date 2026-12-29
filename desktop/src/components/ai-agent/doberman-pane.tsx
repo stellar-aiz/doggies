@@ -393,7 +393,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           </HomeJob>
           <HomeJob title={uiT("容量を空ける")} intro={uiT("選んだものだけを削除します。最初は何も選ばれていません。")}>
             {!thinking && !closed && <SuggestionSection showHeading={false}>
-              <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
+              <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("議事録の素材や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
             </SuggestionSection>}
           </HomeJob>
         </HomeJobs>}

@@ -30,7 +30,7 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 （次に開くと発言履歴から作り直す。Issue #371）。
 走査で会話用フォルダを引くと無ければ作られるので、引く前に無かったフォルダは空のまま消し、候補にしない。
 
-会議フォルダの規則 1〜3 は、調査・手動の削除では対象の種類と安全則だけで決め、議事録や文字起こしは読まない
+会議フォルダの規則 1〜3・9 は、調査・手動の削除では対象の種類と安全則だけで決め、議事録や文字起こしは読まない
 （Issue #567）。保存期間は自動整備だけが守る: 案件の設定 ``doberman.auto_delete_recordings`` が ON（未設定を含む）で、
 会議の日時から 30 日以上経ったものだけを消す（``_auto_hold``）。外したものは ``groom_kept`` の ``permission_required``
 （設定が OFF）か ``too_recent`` で残す。自動の適用も会議のロックの下でこの条件を調べ直す。
@@ -45,7 +45,7 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 - 処理中の会議（Shepherd のセッションロックを別の処理が持っている）は候補にしない。確かめるロックは犬に依らない
   ``commands/session_lock`` のもので、適用中はそのロックを持ったまま消す。動いている会話（会話のロックを別の処理が
   持っている）も同じく候補にせず、適用中はその会話のロックを持ったまま消す
-- 適用は規則 1〜4 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``Rule.shape``）に
+- 適用は規則 1〜4・9 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``Rule.shape``）に
   合い、組み立て直した id が一致し、会議の名前が日時として読め、条件を調べ直して通ったものだけを消す。形に合わない
   id は ``path_not_allowed`` で消さない。一度一覧に出た id かは確かめない（一覧に出ていなくても、形と条件を満たす
   ものはもともと消してよいもの）。規則 5 は id から会話を読み直して条件を調べ直し、識別子から引き直したフォルダが
@@ -201,9 +201,9 @@ def _where(item: dict) -> dict:
 def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | None]:
     """id を（規則, 場所を組み立てる部分）に読む。調査が出す id と削除が受け取る id はここだけで決める（Issue #350）。
 
-    部分は、規則 1〜4 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
+    部分は、規則 1〜4・9 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
     （欠番の 6〜8 を含む）``(None, None)``、規則は読めても形に合わなければ部分は ``None``。
-    規則 1〜4 は、パスが ``Rule.shape`` に合い、組み立て直すと同じ id になるものだけで、
+    規則 1〜4・9 は、パスが ``Rule.shape`` に合い、組み立て直すと同じ id になるものだけで、
     会議は日時として読める名前だけ。規則 5 は、いまある種別とこのプロジェクトのパスの形だけ。
     """
     if ident.startswith(f"r{CONVERSATION}:"):
@@ -300,6 +300,7 @@ def _session_targets(session: Path) -> list[tuple[int, str]]:
     if os.path.lexists(session / "transcription"):
         targets.append((2, "transcription"))
     targets += [(3, path.name) for path in sorted(session.glob("audio.*"))]
+    targets += [(9, name) for name in ("transcript.txt", "transcript.live.txt") if os.path.lexists(session / name)]
     return targets
 
 
@@ -568,7 +569,7 @@ def scan(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """候補と、外したもの（名前と理由）と、調べられなかった単位を返し、RunLog に残す。何も消さない。
 
-    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3 で 1 回だけたどる）を並行に進める（#3607）。
+    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3・9 で 1 回だけたどる）を並行に進める（#3607）。
     ``on_scanned`` は単位が終わった順に、呼び手のスレッドで（単位の名前, 規則, その単位の候補）で呼ぶ。
     失敗した単位は ``groom_scan_failed`` に残して ``{unit, rules, reason}`` で返し、ほかの単位の候補は返す
     （Issue #350）。
