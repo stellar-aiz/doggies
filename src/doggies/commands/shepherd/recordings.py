@@ -120,17 +120,16 @@ def _recording_entry(session_dir, abs_dir) -> dict | None:
 
     transcript（非空）も音声（``audio.*``）も無ければ None（録音として扱わない。#1294 で
     音声のみのセッションも録音に含めた — 音声からの転写で議事録化できるため）。
-    ``.post-meeting-result.json`` sidecar に成功の記録（空でない ``minutes_rel``）があれば
-    ``minutes_rel`` にその値をそのまま、無ければ None（＝未議事録）。一度成功した会議は、あとで
-    議事録を改名・移動・削除しても未議事録に戻さない（#568。リストは「成功しなかった会議を
-    やり直す」ためのもので、議事録ファイルの実在は確かめない）。失敗の記録（``error_kind``）が
-    足されても、前の成功の ``minutes_rel`` は消えないので議事録ありのまま。未議事録の録音は
+    成功の記録（``post_meeting.recorded_minutes_rel``）があれば ``minutes_rel`` にその値をそのまま、
+    無ければ None（＝未議事録）。一度成功した会議は、あとで議事録を改名・移動・削除しても未議事録に
+    戻さない（#568。リストは「成功しなかった会議をやり直す」ためのもので、議事録ファイルの実在は
+    確かめない。何を成功の記録とみなすかは sidecar の書き手の post_meeting が決める）。未議事録の録音は
     ``busy``（別の処理が今そのセッションを持っているか。確かめられなければ None と ``busy_error``）
     も持つ（#2931）。
     """
     import sys
 
-    from doggies.commands.shepherd.post_meeting import _read_sidecar_payload
+    from doggies.commands.shepherd.post_meeting import recorded_minutes_rel
     from doggies.commands.shepherd.session_guard import session_busy
 
     transcript_path = session_dir / "transcript.txt"
@@ -143,8 +142,7 @@ def _recording_entry(session_dir, abs_dir) -> dict | None:
     audio_file = _session_audio_file(session_dir)
     if not text.strip() and audio_file is None:
         return None  # 録音内容なし（空 transcript かつ音声なし）は録音として扱わない
-    recorded = _read_sidecar_payload(session_dir).get("minutes_rel")
-    minutes_rel = recorded if isinstance(recorded, str) and recorded else None
+    minutes_rel = recorded_minutes_rel(session_dir)
     # 未議事録だけロックで「今別の処理が持っているか」を確かめる（#2931）。議事録済みまで確かめると
     # 一覧のたびに過去の全セッションのロックファイルが増える。
     busy, busy_error = (False, None) if minutes_rel else session_busy(abs_dir, session_dir.name)

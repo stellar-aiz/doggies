@@ -222,12 +222,24 @@ def _read_sidecar_payload(session_dir: Path) -> dict[str, str]:
     return payload if isinstance(payload, dict) else {}
 
 
+def recorded_minutes_rel(session_dir: Path) -> str | None:
+    """一度成功したときに記録した議事録の project 相対パス。成功の記録が無ければ None（#568）。
+
+    「成功の記録」は空でない ``minutes_rel``。``_write_minutes_failure_sidecar`` は前の payload を
+    消さないので、成功のあとに失敗が足されても値は残る。書き方と読み方をこのモジュールに揃えて
+    置き、使う側（``list-recordings``）はキー名もこの規則も知らずに済むようにする。ファイルが今も
+    あるかは確かめない（今の場所が要るときは ``_read_minutes_sidecar``）。
+    """
+    value = _read_sidecar_payload(session_dir).get("minutes_rel")
+    return value if isinstance(value, str) and value else None
+
+
 def _read_minutes_sidecar(session_dir: Path, abs_dir: Path) -> PostMeetingResult:
     """議事録 sidecar を ``PostMeetingResult`` に読み戻す（#913 S1d / #1700）。
 
     sidecar が無い / 壊れている / 議事録パスが project 外 or 実在しないファイルを指す場合は
     ``minutes_path=None``。会議直後の結果の読み取りが使う。``list-recordings`` の未議事録の判定は
-    ファイルの実在を見ずに ``_read_sidecar_payload`` の ``minutes_rel`` だけで行う（#568）。
+    ファイルの実在を見ずに ``recorded_minutes_rel`` で行う（#568）。
     ``minutes_rel`` は project 相対なので ``abs_dir`` 起点で絶対パスへ復元する。
 
     指す先に無いときは ``Minutes/`` 以下を同じファイル名で探し直す（#3223。Doberman が議事録を
