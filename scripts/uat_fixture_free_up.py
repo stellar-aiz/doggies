@@ -1,6 +1,8 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
-``doggies doberman groom`` の規則 1〜5・8 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+``doggies doberman groom`` の規則 1〜5 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+旧4目次と案件内の期限切れの旧実行ログ（Issue #572 で対象から外した）も置き、候補に出ず消えないことを確かめる
+（``free-up.json`` の ``retired_paths``）。
 会議フォルダの規則 1〜3 は議事録・日数によらず手動の候補になるので、30 日未満と以上の録音・文字起こしの途中経過を
 両方置く（Issue #567）。
 日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
@@ -183,9 +185,15 @@ def seed(home: Path) -> Path:
     runs = _runs(
         project_logs(project, home=home), (now - timedelta(days=day) for day in range(31, 53))
     )  # 規則 4 の候補 2 件
+    # Issue #572: 案件内の旧実行ログ（期限切れと 30 日未満）と旧4目次は、候補にも保留にも出ず、消えない
     legacy = project / ".doggies/logs"
     old, recent = _runs(legacy, [now - timedelta(days=31), now - timedelta(days=29)])
     _write(legacy / "husky" / old / "events.jsonl 2.jsonl", "{}\n")
+    retired = [legacy / "husky" / old, legacy / "husky" / recent]
+    for kind in ("minutes", "work", "data", "routine"):
+        page = project / ".doggies/index" / kind / "ALL_INDEX.md"
+        _write(page, "---\ngenerated_by: doggies doberman\n---\n# old index\n")
+        retired.append(page)
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
     empty = _fresh(home, EMPTY)
@@ -216,6 +224,7 @@ def seed(home: Path) -> Path:
         "project": str(project),
         "local_logs": str(project_logs(project, home=home)),
         "legacy_protected_run": recent,
+        "retired_paths": [path.relative_to(project).as_posix() for path in retired],
         "empty_project": str(empty),
         "bulk_project": str(bulk),
         "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs[20:]],
@@ -231,7 +240,6 @@ def seed(home: Path) -> Path:
                 f"r3:{d}:audio.wav",
                 f"r1:{f}:onsite.wav",
                 f"r1:{f}:remote.wav",
-                f"r8:husky:{old}",
                 *(f"r4:husky:{name}" for name in runs[20:]),
                 *(ident for name, ident in conversations.items() if name != "husky_29_days"),
             ]

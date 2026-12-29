@@ -58,7 +58,10 @@ def test_legacy_copy_then_move_with_reference(project):
     row = index_page.Row("3_Work/元/", {"id": key})
     legacy = project / index_page.page_path("work")
     legacy.parent.mkdir(parents=True)
-    legacy.write_bytes(index_page.legacy_bytes("work", [row]))
+    spec = index_page.PAGES["work"]
+    work_type = index_page.bundled_object_types().get("work")
+    assert work_type is not None
+    legacy.write_bytes(index_page.render(work_type, [row], spec.title, spec.intro))
     copy = shutil.copytree(old, old.with_name("写し"))
     work(project, "後", new_id("work"), key)
     patrol(project)

@@ -14,9 +14,12 @@
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
    フォルダがありうる。候補はフォルダごと（``conversation_folders.project_forms``）
-6. 旧4目次 — 全員の移行・同期と旧版利用終了を確認し、原本・全員の目録と一致したもの（#397）
+6. 欠番（旧4目次の規則。Issue #572 で容量の整理の対象から外した。``r6:`` の id は ``path_not_allowed``）
 7. 欠番（議事録の無い古い録音の規則。Issue #567 で規則 1〜3 に統合した。``r7:`` の id は ``path_not_allowed``）
-8. 案件内の旧ログは 30 日以上経った実行を、直近の件数によらず連番ごと消す。
+8. 欠番（案件内の旧実行ログの規則。Issue #572 で外した。``r8:`` の id は ``path_not_allowed``）
+
+欠番の番号は詰めない（過去の候補 id が別の規則に読まれないようにする）。
+旧目次・案件内の旧実行ログ（``.doggies/logs``）は走査せず、消さない（既存のファイルはそのまま残る）。
 """
 
 from __future__ import annotations
@@ -26,20 +29,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from doggies.commands.doberman import retired_pages
-from doggies.paths import LOGS_DIR, SESSIONS_DIR
+from doggies.paths import SESSIONS_DIR
 
 TS = r"\d{8}-\d{6}"
 SAFE = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 _SESSION = rf"{re.escape(SESSIONS_DIR.as_posix())}/({TS})"
-_LOGS = re.escape(LOGS_DIR.as_posix())
 _TRACKS = r"(?:onsite|remote)\.wav"
 _AUDIO = r"audio\.[A-Za-z0-9]{1,10}"
 
 MIN_AGE = timedelta(days=30)
 LOCAL_LOG = 4
 CONVERSATION = 5
-LEGACY_LOG = 8
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ class Rule:
     text: str
     loses: str
     # 消してよいパスの形。適用は id から組み立てたパスがこの形に合うときしか消さない（唯一の関門）。
-    # id の形が違う規則 5・6 は持たない。
+    # id の形が違う規則 5 は持たない。
     shape: re.Pattern[str] | None = None
     directory: bool = False
     # 自動整備で消すか。manual は消さない、automatic は候補を消す、recording_retention は案件の設定が ON（未設定を
@@ -101,21 +101,6 @@ RULES: dict[int, Rule] = {
         reason="conversation_unused_30_days",
         text="30日以上使っていない会話の会話用フォルダです",
         loses="接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）",
-        directory=True,
-    ),
-    retired_pages.RULE: Rule(
-        unit="indexes",
-        reason=retired_pages.REASON,
-        text="旧目次と目録が一致（削除にも --confirm-migrated が必要）",
-        loses="同期先全員の旧目次。タグ・個人の目録は残ります",
-    ),
-    LEGACY_LOG: Rule(
-        auto_policy="automatic",
-        unit="logs",
-        reason="legacy_run_over_30_days",
-        text="案件内に残る30日以上前の旧実行ログです",
-        loses="共有先全員の旧実行ログ（同期でできた複製を含みます）",
-        shape=re.compile(rf"{_LOGS}/({SAFE})/({TS}-{SAFE})\Z"),
         directory=True,
     ),
 }

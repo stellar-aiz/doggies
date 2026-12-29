@@ -2149,11 +2149,6 @@ def doberman_patrol(
     metavar="ID",
     help="指定した ID の候補だけを、条件を調べ直してから削除する（繰り返し可。先に調べた一覧は要らない）。",
 )
-@click.option(
-    "--confirm-migrated",
-    is_flag=True,
-    help="全員が同期・移行済みで旧版を使っていないと確認した場合のみ指定。旧目次の調査時と選択削除時に必要。",
-)
 @click.option("--only-stdin", is_flag=True, help="削除する ID の配列を UTF-8 の JSON 1 行で標準入力から読む。")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 @click.option(
@@ -2162,13 +2157,12 @@ def doberman_patrol(
     default=False,
     help="--json と併せて、調べ終えた種類から途中経過の行を出す（最後の groom_planned は同じ）。",
 )
-def doberman_groom(
-    dir: str, confirm_migrated: bool, only: tuple[str, ...], only_stdin: bool, json_output: bool, progress: bool
-) -> None:
+def doberman_groom(dir: str, only: tuple[str, ...], only_stdin: bool, json_output: bool, progress: bool) -> None:
     """候補を一覧にし、--only または --only-stdin で選んだものだけを削除する（LLM 不使用）。
 
     会議の録音（合成前・合成済み・取り込み）と文字起こしの途中経過は、会議からの日数によらず選んで消せます。
     録音を消すと、録音から議事録を作り直せなくなります。議事録と完成した文字起こし（transcript.txt）は消しません。
+    旧目次と案件内の旧実行ログ（.doggies/logs）は調べず、消しません。
     削除は元に戻せません。OneDrive などの同期フォルダでは、共有している全員から消えます。
     サイズは論理サイズで、手元に実体が無いファイルは消しても手元の空きは増えません。
     選んだものが 1 件でも消えなかったら、終了コードは 1（消せた分は消したまま）。
@@ -2183,7 +2177,6 @@ def doberman_groom(
     raise SystemExit(
         run_groom(
             dir,
-            confirmed=confirm_migrated,
             only=only,
             only_stdin=only_stdin,
             json_output=json_output,

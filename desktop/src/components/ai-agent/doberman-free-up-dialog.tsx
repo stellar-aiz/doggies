@@ -45,8 +45,7 @@ const RULE_TEXT: Record<number, [string, string]> = {
   3: ["会議の録音です（合成済み・取り込んだ録音）", "この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）"],
   4: ["この端末で30日以上前に実行し、直近20件に含まれないログです", "doctor が遡れる履歴"],
   5: ["30日以上使っていない会話の会話用フォルダです", "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）"],
-  // 6 は旧目次（移行を確認したときだけ CLI が出す）。7 は欠番（Issue #567 で 1〜3 に統合）。
-  8: ["案件内に残る30日以上前の旧実行ログです", "共有先全員の旧実行ログ（同期でできた複製を含みます）"],
+  // 6（旧目次）と 8（案件内の旧実行ログ）は欠番（Issue #572 で容量の整理から外した）。7 は欠番（Issue #567 で 1〜3 に統合）。
 }
 
 /** 画面が出す規則の番号。調べ終えるまで、どの規則も「調査中」として見出しだけ出す。 */
@@ -102,7 +101,7 @@ function candidateLabel(item: Labelled): string {
   }
   const parts = item.path.split("/")
   const [parent, name] = parts.slice(-2)
-  if (item.rule === 4 || item.rule === 8) return uiT("実行ログ {{dog}} · {{date}}", { dog: parent, date: stampText(name) })
+  if (item.rule === 4) return uiT("実行ログ {{dog}} · {{date}}", { dog: parent, date: stampText(name) })
   return uiT("会議 {{date}} · {{name}}", { date: stampText(parent), name })
 }
 

@@ -128,8 +128,8 @@ def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
     from doggies.commands.doberman.groom_rules import Rule
 
     project, _ = _fixture(tmp_path, datetime.now())
-    monkeypatch.setitem(groom.RULES, 8, Rule(unit="sessions", reason="new", text="", loses=""))
-    monkeypatch.setattr(groom, "scan", lambda *a, **kw: ([{"id": "new", "rule": 8}], [], []))
+    monkeypatch.setitem(groom.RULES, 9, Rule(unit="sessions", reason="new", text="", loses=""))
+    monkeypatch.setattr(groom, "scan", lambda *a, **kw: ([{"id": "new", "rule": 9}], [], []))
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         assert not groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
 
@@ -335,7 +335,7 @@ def test_automatic_rechecks_lock_links_and_retention_under_the_lock(tmp_path, mo
     assert kept == {f"r3:{busy.name}:audio.wav": "session_busy", f"r3:{linked.name}:audio.wav": "linked_entry"}
     assert (busy / "audio.wav").is_file() and os.path.lexists(linked / "audio.wav") and outside.is_dir()
     assert not (old / "audio.wav").exists()
-    # 走査の後に設定が OFF になった・会議の日時が読めない・手動だけの規則の id は、自動の適用で消さない
+    # 走査の後に設定が OFF になった・会議の日時が読めない・欠番の規則（旧目次、#572）の id は、自動の適用で消さない
     off = _session(project, _ts(now, 43), minutes=False)
     project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
     ids = (f"r3:{off.name}:audio.wav", "r3:20261399-999999:audio.wav", f"r6:minutes:{'0' * 64}")
@@ -344,7 +344,7 @@ def test_automatic_rechecks_lock_links_and_retention_under_the_lock(tmp_path, mo
     assert {item["id"]: item["reason"] for item in report["kept"]} == {
         ids[0]: "permission_required",
         ids[1]: "path_not_allowed",
-        ids[2]: "manual_only",
+        ids[2]: "path_not_allowed",
     }
     assert (off / "audio.wav").is_file()
 
@@ -378,80 +378,125 @@ def test_logs_keep_the_newest_20_per_dog(tmp_path):
         assert {i for i in _ids(payload, 4) if i.startswith(f"r4:{dog}:")} == expected
 
 
-def test_local_and_shared_runs_have_independent_retention(tmp_path):
-    """#540 同じ犬・同じ実行名でも保存先別に判定し、旧ログの連番も容量・削除に含める。"""
+def _retired_targets(project: Path, now: datetime) -> list[Path]:
+    """#572 で容量の整理から外した旧4目次と、案件内の期限切れの旧実行ログ。"""
+    from doggies.domain.doberman import index_page
+
+    targets = []
+    for kind in ("minutes", "work", "data", "routine"):
+        page = project / index_page.page_path(kind)
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_bytes(b"---\ngenerated_by: doggies doberman\n---\n# old index\n")
+        targets.append(page)
+    for days in (31, 400):
+        run = project / LOGS_DIR / "husky" / f"{_ts(now, days)}-status"
+        run.mkdir(parents=True)
+        (run / "events.jsonl").write_bytes(b"{}\n")
+        targets.append(run)
+    return targets
+
+
+def _snapshot(paths: list[Path]) -> dict[str, tuple[int, bytes]]:
+    found = {}
+    for root in paths:
+        for path in [root, *(root.rglob("*") if root.is_dir() else ())]:
+            found[path.as_posix()] = (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else b"")
+    return found
+
+
+def test_retired_indexes_and_legacy_runs_are_not_scanned_or_groomed(tmp_path, monkeypatch):
+    """#572 AC-1: 旧4目次と期限切れの旧ログだけの案件では、たどらず、候補・保留・容量はゼロで、自動整備も起きない。"""
+    from doggies.commands.index import files
+
     project = _project(tmp_path)
-    now = datetime(2026, 12, 28, 12)
-    history = project / ".doggies/chat/husky/history.jsonl"
-    history.parent.mkdir(parents=True)
-    history.write_text("{}")
+    now = datetime.now()
+    targets = _retired_targets(project, now)
+    before = _snapshot(targets)
+    touched: list[str] = []
+    real_iterdir, real_listdir = Path.iterdir, os.listdir
+
+    def iterdir(self):
+        touched.append(Path(self).as_posix())
+        return real_iterdir(self)
+
+    def listdir(path="."):
+        touched.append(Path(path).as_posix() if isinstance(path, (str, os.PathLike)) else "<fd>")
+        return real_listdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(os, "listdir", listdir)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        candidates, excluded, failed = groom.scan(project, log=log, now=now)
+        assert (candidates, excluded, failed) == ([], [], [])
+        assert not groom.automatic(project, log, clock=datetime.now)
+        assert not groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+    retired = ((project / LOGS_DIR).as_posix(), (project / files.ROOT).as_posix())
+    assert not [path for path in touched if path.startswith(retired)]
+    events = _run_log_events(project)
+    assert not [e for e in events if e["event"] in ("groom_deleted", "groom_kept", "groom_excluded")]
+    assert {e["payload"].get("rule") for e in events if e["event"] == "groom_logs_scanned"} <= {4}
+    assert _snapshot(targets) == before
+    code, payload = _groom(project)
+    assert code == 0 and payload["candidates"] == [] and payload["excluded"] == [] and payload["total_bytes"] == 0
+    assert _snapshot(targets) == before
+
+
+def test_retired_rule_ids_and_confirm_option_are_refused(tmp_path):
+    """#572 AC-2: --confirm-migrated は無く、旧規則 6・8 の id は --only・--only-stdin とも何も消さない。"""
+    project = _project(tmp_path)
+    now = datetime.now()
+    targets = _retired_targets(project, now)
+    old = targets[-2].name
+    same = project_logs(project) / "husky" / old  # 旧ログと同名の、端末内の期限切れログ
+    same.mkdir(parents=True)
+    for days in range(1, 21):
+        (project_logs(project) / "husky" / f"{_ts(now, days)}-status").mkdir()
+    before = _snapshot([*targets, same])
+    runner = CliRunner()
+    help_text = runner.invoke(cli, ["doberman", "groom", "--help"]).output
+    assert "--confirm-migrated" not in help_text
+    refused = runner.invoke(cli, ["doberman", "groom", str(project), "--confirm-migrated"])
+    assert refused.exit_code == 2 and "No such option" in refused.output
+    ids = [f"r6:{kind}:{'0' * 64}" for kind in ("minutes", "work", "data", "routine")] + [f"r8:husky:{old}"]
+    code, report = _groom(project, *ids)
+    assert code == 1 and report["deleted"] == []
+    assert {(item["id"], item["reason"]) for item in report["kept"]} == {(i, "path_not_allowed") for i in ids}
+    stdin = runner.invoke(
+        cli, ["doberman", "groom", str(project), "--json", "--only-stdin"], input=json.dumps(ids) + "\n"
+    )
+    payload = json.loads(stdin.stdout.strip().splitlines()[-1])["payload"]
+    assert stdin.exit_code == 1 and payload["deleted"] == []
+    assert {item["reason"] for item in payload["kept"]} == {"path_not_allowed"}
+    assert _snapshot([*targets, same]) == before
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_only_device_local_runs_are_deleted(tmp_path, automatic):
+    """#572 AC-3: 端末内と案件内に同名の期限切れログがあっても、消えるのは端末内だけ。実行中は残す。"""
+    project = _project(tmp_path)
+    now = datetime.now()
     local = project_logs(project) / "husky"
     legacy = project / LOGS_DIR / "husky"
-    boundary = f"{_ts(now, 30)}-status"
-    recent = f"{_ts(now, 30, -1)}-status"
-    active = f"{_ts(now, 31)}-status"
+    expired, active = f"{_ts(now, 31)}-status", f"{_ts(now, 32)}-status"
     for root in (local, legacy):
-        (root / boundary).mkdir(parents=True)
-        (root / recent).mkdir()
-        (root / active).mkdir()
+        for name in (expired, active):
+            (root / name).mkdir(parents=True, exist_ok=True)
+            (root / name / "events.jsonl").write_bytes(b"{}\n")
         (root / active / "summary.json").write_text('{"status":"running"}')
-    for i in range(19):
-        (local / f"{_ts(now, 29, i)}-status").mkdir()
-    (legacy / boundary / "events.jsonl").write_bytes(b"123")
-    (legacy / boundary / "events.jsonl 2.jsonl").write_bytes(b"12")
-    (legacy / "unrelated").mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    link = f"{_ts(now, 32)}-status"
-    make_dir_link(legacy / link, outside)
-    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
-        candidates, excluded, failed = groom.scan(project, log=log, now=now)
-        assert not failed
-        ids = tuple(item["id"] for item in candidates)
-        assert ids == (f"r4:husky:{boundary}", f"r8:husky:{boundary}")
-        assert [item["size_bytes"] for item in candidates] == [0, 5]
-        assert {item["id"] for item in excluded if item["reason"] == "run_active"} == {
-            f"r4:husky:{active}",
-            f"r8:husky:{active}",
-        }
-        report = groom.apply(project, ids, log=log, now=now)
-        assert report["freed_bytes"] == 5 and len(report["deleted"]) == 2
-        forced = (*ids, f"r8:husky:{active}", f"r8:husky:{link}", f"r8:husky:{recent}")
-        retry = groom.apply(project, forced, log=log, now=now)
-        assert len(retry["kept"]) == len(forced)
-        assert not groom.scan(project, log=log, now=now)[0]
-    for root in (local, legacy):
-        assert not (root / boundary).exists()
-        assert (root / recent).is_dir() and (root / active).is_dir()
-    assert outside.is_dir() and (legacy / "unrelated").is_dir()
-    assert history.read_text() == "{}"
-
-
-def test_legacy_run_status_is_rechecked_before_deletion(tmp_path):
-    project = _project(tmp_path)
-    name = f"{_ts(datetime.now(), 32)}-status"
-    run = project / LOGS_DIR / "husky" / name
-    run.mkdir(parents=True)
-    ident = f"r8:husky:{name}"
-    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
-        assert [item["id"] for item in groom.scan(project, log=log)[0]] == [ident]
-        for text, reason in [('{"status":"running"}', "run_active"), ("{", "summary_unreadable")]:
-            (run / "summary.json").write_text(text)
-            report = groom.apply(project, (ident,), log=log)
-            assert report["kept"] == [{"id": ident, "rule": 8, "reason": reason}]
-            assert run.exists()
-
-
-def test_automatic_removes_legacy_runs_even_within_newest_twenty(tmp_path):
-    project = _project(tmp_path)
-    name = f"{_ts(datetime.now(), 31)}-status"
-    legacy = project / LOGS_DIR / "husky" / name
-    legacy.mkdir(parents=True)
-    local = project_logs(project) / "husky" / name
-    local.mkdir(parents=True)
-    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
-        groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
-    assert local.is_dir() and not legacy.exists()
+    for days in range(1, 21):  # 端末内の直近 20 件（#571 までは保護される）
+        (local / f"{_ts(now, days)}-status").mkdir()
+    before = _snapshot([legacy])
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all" if automatic else "groom") as log:
+        if automatic:
+            assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+        else:
+            candidates = [item["id"] for item in groom.scan(project, log=log, now=now)[0]]
+            assert candidates == [f"r4:husky:{expired}"]
+            report = groom.apply(project, (f"r4:husky:{expired}", f"r4:husky:{active}"), log=log, now=now)
+            assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{expired}"]
+            assert report["kept"] == [{"id": f"r4:husky:{active}", "rule": 4, "reason": "run_active"}]
+    assert not (local / expired).exists() and (local / active).is_dir()
+    assert _snapshot([legacy]) == before
 
 
 def test_only_deletes_the_selected_recording(tmp_path):
@@ -1118,7 +1163,7 @@ def test_progress_streams_each_unit_then_the_final_result(tmp_path):
     by_unit = {line["payload"]["unit"]: line["payload"] for line in scanned}
     assert {unit: payload["rules"] for unit, payload in by_unit.items()} == {
         "sessions": [1, 2, 3],
-        "logs": [4, 8],
+        "logs": [4],
         "conversations": [5],
     }
     streamed = [item for payload in by_unit.values() for item in payload["candidates"]]
