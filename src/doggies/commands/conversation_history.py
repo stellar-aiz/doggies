@@ -16,7 +16,7 @@
 末尾に改行の無い断片（書き込みの中断）は読むときに除き、その会話は開かずに止め（Provider を呼ばない）、追記も拒む
 （断片に次のターンを連結しない）。断片までの閲覧と分岐はできる。改行済みの不正な行があれば、その会話だけ読めない。
 
-会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
+会話の作成元（Issue #383）には、``local_identity`` が管理する端末・OS ユーザーごとの ID を使う。
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
 付けない（最初に開いた人へ付け替えない）。本人認証やアクセス制御には使わない。
 
@@ -47,14 +47,12 @@ import click
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError
 from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
+from doggies.services import local_identity
 from doggies.services.llm.factory import preallocates_session_id
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
 
-# この端末・OS ユーザーの ID の置き場（個人設定の置き場 ``~/.doggies/config`` の中）と形。
-CLIENT_ID_FILE = "client-id"
-CLIENT_ID = re.compile(r"[0-9a-f]{32}\Z")
 # RunLog の stage。会話の土台（``ConversationHost``）と同じ。
 STAGE = "chat-host"
 
@@ -384,36 +382,10 @@ def _parse_lines(data: bytes) -> tuple[list[dict], bool]:
     return rows, bool(tail)
 
 
-def client_id(config_dir: Path) -> str:
-    """この端末・OS ユーザーの ID（Issue #383）。無ければ作る。host だけが呼ぶ。
-
-    一時ファイルに書き切ってから、既に有れば失敗する形（hard link）で公開する。同時に初めて起動しても、負けた側は
-    勝った側の値を読むので 1 つに収束する。中身が壊れていれば作り直さず ``ValueError``（別の端末になるのを避ける）。
-    作れない・読めないときは ``OSError``。
-    """
-    path = config_dir / CLIENT_ID_FILE
-    if not path.exists():
-        config_dir.mkdir(parents=True, exist_ok=True)
-        temporary = config_dir / f".{CLIENT_ID_FILE}.{uuid4().hex[:8]}"
-        temporary.write_text(uuid4().hex, encoding="ascii")
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            pass
-        finally:
-            temporary.unlink(missing_ok=True)
-    value = path.read_text(encoding="ascii", errors="replace").strip()
-    if not CLIENT_ID.fullmatch(value):
-        raise ValueError("client_id_invalid")
-    return value
-
-
 def host_client_id(warn: Callable[[str], None]) -> str | None:
     """host が子へ渡すこの端末の ID。作れなければ理由を ``warn`` に出して ``None``（会話は止めない）。"""
-    from doggies.paths import user_config_dir
-
     try:
-        return client_id(user_config_dir())
+        return local_identity.client_id()
     except (OSError, ValueError) as exc:
         warn(f"この端末の ID を用意できませんでした（{type(exc).__name__}: {exc}）。新しい会話に作成元を残せません。")
         return None
@@ -421,7 +393,7 @@ def host_client_id(warn: Callable[[str], None]) -> str | None:
 
 def checked_client_id(value: str | None) -> str | None:
     """子が起動引数で受けた ID を確かめる。形が違えば起動しない。"""
-    if value is not None and not CLIENT_ID.fullmatch(value):
+    if value is not None and not local_identity.is_client_id(value):
         raise click.ClickException("--client-id の形が不正です")
     return value
 

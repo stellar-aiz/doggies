@@ -16,9 +16,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from doggies.commands import conversation_history, pinned_files, session_lock
-from doggies.paths import user_config_dir
-from doggies.services import activation, confinement
+from doggies.commands import pinned_files, session_lock
+from doggies.services import activation, confinement, local_identity
 from doggies.services.runlog import current_runlog
 
 ROOT = Path(".doggies/usage")
@@ -39,7 +38,7 @@ def _valid(row: dict) -> bool:
     if row.keys() != _FIELDS or not all(isinstance(v, str) for v in row.values()):
         return False
     return bool(
-        conversation_history.CLIENT_ID.fullmatch(row["id"])
+        re.fullmatch(r"[0-9a-f]{32}", row["id"])
         and row["dog"] in _DOGS
         and row["feature"] in _FEATURES
         and row["mode"] in {"manual", "automatic"}
@@ -86,8 +85,8 @@ def record(
     try:
         if not confinement.is_confined():
             alias = host_alias()
-            writer = conversation_history.client_id(user_config_dir())
-        if not writer or not conversation_history.CLIENT_ID.fullmatch(writer) or not alias:
+            writer = local_identity.client_id()
+        if not writer or not local_identity.is_client_id(writer) or not alias:
             raise ValueError("identity_unavailable")
         plugin, _, leaf = skill.rpartition(":")
         with _writer_lock(project, writer):
@@ -134,7 +133,7 @@ def _names(project: Path, folder: Path) -> list[str]:
 
 def _files(project: Path) -> Iterator[tuple[str, str]]:
     for writer in _names(project, ROOT):
-        if not conversation_history.CLIENT_ID.fullmatch(writer):
+        if not local_identity.is_client_id(writer):
             continue
         try:
             for name in _names(project, ROOT / writer):
