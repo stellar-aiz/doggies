@@ -74,6 +74,14 @@ try {
         exit 0
     }
 
+    # 開発起動のビルド出力先は、ワークツリーの外の短い場所に置き、全ワークツリーで共有する（Issue #580）。
+    # 深いワークツリーでは link.exe が 260 文字を超えるパスを開けず LNK1104 で止まる。共有するので、新しい
+    # ワークツリーでも依存のビルドをやり直さない。設定済みの CARGO_TARGET_DIR は変えない。release は既定のまま。
+    if (-not $env:CARGO_TARGET_DIR) {
+        $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "doggies-dev\target"
+    }
+    Write-Host "desktop-dev: ビルド出力先: $env:CARGO_TARGET_DIR"
+
     $commonGitDir = (& git -C $repoRoot rev-parse --git-common-dir | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "git worktree状態を確認できませんでした。"
