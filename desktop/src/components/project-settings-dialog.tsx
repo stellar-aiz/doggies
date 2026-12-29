@@ -256,14 +256,20 @@ export function ProjectSettingsDialog({
               />
               <Label htmlFor={AUTO_PATROL_KEY}>{uiT("プロジェクトを開いたときに自動で整備する")}</Label>
             </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id={RECORDINGS_KEY}
-                checked={form.deleteRecordings}
-                onCheckedChange={(checked) => setForm((prev) => prev && { ...prev, deleteRecordings: checked === true })}
-                disabled={saving || (!form.autoPatrol && !form.deleteRecordings)}
-              />
-              <Label className="leading-relaxed" htmlFor={RECORDINGS_KEY}>{uiT("会議から30日以上経った録音と文字起こしの途中経過を自動削除する（議事録の有無は問いません。録音から議事録を作り直せなくなり、共有先からも原本が消えます。OFFならすべて保持し、手動ではいつでも削除できます）")}</Label>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id={RECORDINGS_KEY}
+                  aria-describedby={`${RECORDINGS_KEY}-note`}
+                  checked={form.deleteRecordings}
+                  onCheckedChange={(checked) => setForm((prev) => prev && { ...prev, deleteRecordings: checked === true })}
+                  disabled={saving || (!form.autoPatrol && !form.deleteRecordings)}
+                />
+                <Label htmlFor={RECORDINGS_KEY}>{uiT("会議から30日以上経った録音を自動削除する")}</Label>
+              </div>
+              <p id={`${RECORDINGS_KEY}-note`} className="pl-6 text-xs text-muted-foreground">
+                {uiT("合成前の録音と文字起こしの途中経過も含みます。削除すると録音から議事録を作り直せず、共有先からも消えます。議事録と文字起こし結果は残ります。")}
+              </p>
             </div>
             <NotifySection
               notify={notify}

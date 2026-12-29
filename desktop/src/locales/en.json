@@ -1306,5 +1306,6 @@
   "文字起こしの再開・やり直し（やり直すときは最初からになります）": "Resuming or redoing the transcription (redoing starts from the beginning)",
   "会議の録音です（合成済み・取り込んだ録音）": "Meeting recordings (mixed or imported)",
   "この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）": "This meeting's recording (minutes can no longer be regenerated from it). Originals are also removed for everyone you share with",
-  "会議から30日以上経った録音と文字起こしの途中経過を自動削除する（議事録の有無は問いません。録音から議事録を作り直せなくなり、共有先からも原本が消えます。OFFならすべて保持し、手動ではいつでも削除できます）": "Automatically delete recordings and in-progress transcription work 30 days after the meeting, with or without minutes. Minutes can no longer be regenerated from the recording, and originals are also removed for everyone you share with. When off, everything is kept; you can delete manually at any time"
+  "会議から30日以上経った録音を自動削除する": "Automatically delete recordings 30 days after the meeting",
+  "合成前の録音と文字起こしの途中経過も含みます。削除すると録音から議事録を作り直せず、共有先からも消えます。議事録と文字起こし結果は残ります。": "Includes unmixed recordings and in-progress transcription work. Once deleted, minutes can no longer be regenerated from the recording, and the originals are removed for everyone you share with. Minutes and transcripts are kept."
 }
