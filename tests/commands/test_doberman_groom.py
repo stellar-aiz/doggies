@@ -124,6 +124,18 @@ def _ids(payload: dict, rule: int) -> set[str]:
     return {item["id"] for item in payload["candidates"] if item["rule"] == rule}
 
 
+def _fail_delete_in(monkeypatch, session_name: str) -> None:
+    """この会議フォルダの中の削除だけを失敗させる。"""
+    delete = groom._delete
+
+    def fail_one(root, parent, name, **kwargs):
+        if parent.name == session_name:
+            raise PermissionError()
+        return delete(root, parent, name, **kwargs)
+
+    monkeypatch.setattr(groom, "_delete", fail_one)
+
+
 def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
     from doggies.commands.doberman.groom_rules import Rule
 
@@ -142,14 +154,7 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     expired = make_folder("husky", project, husky_conversation(project, now, 45))
     recent = make_folder("doberman", project, doberman_conversation(project, now, 1))
     sessions = project / ".doggies/sessions"
-    delete = groom._delete
-
-    def fail_one(root, parent, name, *, directory):
-        if parent.name == ts["c"]:
-            raise PermissionError()
-        return delete(root, parent, name, directory=directory)
-
-    monkeypatch.setattr(groom, "_delete", fail_one)
+    _fail_delete_in(monkeypatch, ts["c"])
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: False)
         assert (sessions / ts["a"] / "audio.wav").exists()
@@ -168,7 +173,7 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     path = next(project_logs(project).glob("doberman/*-patrol-all/events.jsonl"))
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     summary = next(e["payload"] for e in events if e["event"] == "groom_applied")
-    assert summary["deleted"] > 0 and summary["failed"] == 1 and summary["freed_bytes"] > 0
+    assert summary["deleted"] > 0 and summary["failed"] == 1
     kept = {e["payload"]["id"]: e["payload"]["reason"] for e in events if e["event"] == "groom_kept"}
     assert kept[f"r3:{ts['b']}:audio.wav"] == kept[f"r1:{ts['e']}:onsite.wav"] == "too_recent"
 
@@ -1671,3 +1676,107 @@ def test_running_and_starting_runs_are_kept_by_scan_and_patrol(tmp_path):
     }
     _patrol(project, _NOW)
     assert active.is_dir() and starting.is_dir() and unreadable.is_dir()
+
+
+# Issue #588: 自動整備は容量を測らない。手動は候補別・合計・削除結果の容量を今までどおり出す。
+
+
+def _every_kind(project: Path, now: datetime) -> tuple[dict[str, int], dict[str, Path]]:
+    """録音・途中経過・端末ログ・会話用フォルダの、30 日以上前の対象。（id → 容量, id → 場所）を返す。"""
+    session = _session(project, _ts(now, 40), minutes=True, audio=False)
+    (session / "onsite.wav").write_bytes(b"x" * 1000)
+    (session / "audio.m4a").write_bytes(b"x" * 300)
+    (session / "transcription/abc").mkdir(parents=True)
+    (session / "transcription/abc/part-0.json").write_bytes(b"x" * 70)
+    (session / "transcription/part-1.json").write_bytes(b"x" * 7)
+    run = _run(project, "husky", f"{_ts(now, 40)}-status", 200)
+    chat = husky_conversation(project, now, 45)
+    folder = make_folder("husky", project, chat, size=1500)
+    sizes = {
+        f"r1:{session.name}:onsite.wav": 1000,
+        f"r2:{session.name}:transcription": 77,
+        f"r3:{session.name}:audio.m4a": 300,
+        f"r4:husky:{run.name}": 200,
+        _cid("husky", chat): 1500,
+    }
+    places = (session / "onsite.wav", session / "transcription", session / "audio.m4a", run, folder)
+    return sizes, dict(zip(sizes, places, strict=True))
+
+
+def _refuse_measuring(monkeypatch) -> None:
+    def refuse(path):
+        # OSError などは走査・削除の失敗として吸収されるので、どこでも捕まらない例外にする。
+        pytest.fail(f"自動整備が容量を測った: {path}")
+
+    monkeypatch.setattr(groom, "_size", refuse)
+
+
+def test_automatic_never_measures_sizes(tmp_path, monkeypatch):
+    """AC: 要否判定・自動削除・保持・一部失敗のどれも容量を測らず、件数と理由だけを残す。doctor はそのまま読む。"""
+    isolate_temp(monkeypatch, tmp_path)
+    now = datetime.now()
+    project = _project(tmp_path)
+    sizes, places = _every_kind(project, now)
+    young = _session(project, _ts(now, 5), minutes=False)
+    refused = _session(project, _ts(now, 41), minutes=False)
+    _fail_delete_in(monkeypatch, refused.name)
+    _refuse_measuring(monkeypatch)
+
+    due, events = _patrol(project, now, execute=False)
+    assert due and all(exists(place) for place in places.values())
+    assert set(sizes) <= {e["payload"]["id"] for e in events if e["event"] == "groom_candidate"}
+    assert not [e for e in events if e["event"] == "groom_scan_failed"]
+
+    due, events = _patrol(project, now)
+    assert due and not any(exists(place) for place in places.values())
+    by_event = {
+        name: {e["payload"]["id"]: e["payload"] for e in events if e["event"] == name}
+        for name in ("groom_deleted", "groom_kept", "groom_delete_failed")
+    }
+    assert set(by_event["groom_deleted"]) == set(sizes)
+    assert by_event["groom_kept"][f"r3:{young.name}:audio.wav"]["reason"] == "too_recent"
+    assert by_event["groom_delete_failed"][f"r3:{refused.name}:audio.wav"]["reason"] == "PermissionError"
+    assert (young / "audio.wav").is_file() and (refused / "audio.wav").is_file()
+    applied = next(e["payload"] for e in events if e["event"] == "groom_applied")
+    assert (applied["deleted"], applied["kept"], applied["failed"]) == (len(sizes), 0, 1)
+    assert not [e for e in events if {"size_bytes", "freed_bytes", "total_bytes"} & set(e["payload"])]
+
+    result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
+    runs = json.loads(result.output)["runs"]
+    read = next(e for run in runs for e in run.get("events", ()) if e["event"] == "groom_applied")
+    assert (read["deleted"], read["failed"]) == (len(sizes), 1) and "freed_bytes" not in read
+
+
+def test_automatic_keeps_the_same_targets_without_measuring_when_the_setting_is_off(tmp_path, monkeypatch):
+    """AC: 設定 OFF の保持も容量を測らず、理由（permission_required）を残す。"""
+    from doggies.commands import project_settings
+
+    isolate_temp(monkeypatch, tmp_path)
+    now = datetime.now()
+    project = _project(tmp_path)
+    sizes, places = _every_kind(project, now)
+    project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
+    _refuse_measuring(monkeypatch)
+    _, events = _patrol(project, now)
+    recordings = {ident for ident in sizes if ident.startswith(("r1:", "r2:", "r3:"))}
+    kept = {e["payload"]["id"]: e["payload"]["reason"] for e in events if e["event"] == "groom_kept"}
+    assert kept == dict.fromkeys(recordings, "permission_required")
+    assert {ident for ident, place in places.items() if exists(place)} == recordings
+
+
+def test_manual_reports_known_sizes_for_every_kind(tmp_path, monkeypatch):
+    """AC: 手動は候補別容量・合計・削除結果が実際の容量と一致し、RunLog と人向けの表示も同じ数になる。"""
+    isolate_temp(monkeypatch, tmp_path)
+    project = _project(tmp_path)
+    sizes, places = _every_kind(project, datetime.now())
+    total = sum(sizes.values())
+    code, plan = _groom(project)
+    assert code == 0
+    assert {item["id"]: item["size_bytes"] for item in plan["candidates"]} == sizes
+    assert plan["total_bytes"] == total
+    code, report = _groom(project, *sizes)
+    assert code == 0
+    assert {item["id"]: item["size_bytes"] for item in report["deleted"]} == sizes
+    assert report["freed_bytes"] == total and not any(exists(place) for place in places.values())
+    applied = next(e["payload"] for e in _events(project) if e["event"] == "groom_applied")
+    assert applied["freed_bytes"] == _summary(project)["freed_bytes"] == total
