@@ -31,7 +31,17 @@ _JA = frozenset({"ja"})
 _POST = frozenset({Purpose.POST_MEETING})
 ONE_SECOND = Chunking("fixed", 1)
 _HAAS_ID = "haas-ja-v1.5-int8"
-TCPP = Recognizer("onnxruntime", _HAAS_ID, _JA, _POST, ONE_SECOND, resolved=speech_models.resolve_model(_HAAS_ID))
+
+
+def tcpp() -> Recognizer:
+    """ONNX Runtime の行。モデルの置き場は呼んだときの HOME で解決する（#576）。
+
+    import 時に解決すると、HOME を隔離する前（収集時）の開発者の実 HOME を指す。モデルを入れた PC では、
+    この行の資源と子プロセス（隔離した HOME）の資源が食い違い、途中結果の置き場が別になる。
+    """
+    return Recognizer("onnxruntime", _HAAS_ID, _JA, _POST, ONE_SECOND, resolved=speech_models.resolve_model(_HAAS_ID))
+
+
 #: 次に試す手段（OS 内蔵の認識。#3176 で whisper-cli の行を外したので、表に残る次の手段の形で試す）。
 NEXT = Recognizer("doggies-speech", None, None, _POST, ONE_SECOND)
 INTERVALS = ["0-16000", "16000-32000", "32000-48000"]
@@ -91,7 +101,7 @@ async def test_model_loads_once_and_each_interval_records_runtime_and_breakdown(
     """AC-1: 区間 3 つでモデルの読み込みは 1 回。区間ごとに時間・内訳・実行基盤が残る。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-120000" / "audio.wav")
 
@@ -120,7 +130,7 @@ async def test_stop_cancels_the_run_keeps_finished_intervals_and_resumes(tmp_pat
     """AC-2: 止めると計算を止め、済んだ区間は残る。再実行で済んだ区間を使い回して残りだけ処理する。 # [LOGIC]"""
     fake = FakeOnnx(block_on=2)
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-121000" / "audio.wav")
 
@@ -200,7 +210,7 @@ async def test_interval_left_by_a_hard_exit_goes_to_the_next_recognizer(tmp_path
 
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     result, runlog = await _transcribe(tmp_path, audio)
 
@@ -236,7 +246,7 @@ async def test_unreadable_mark_with_a_candidate_name_still_skips_that_recognizer
     """飛ばす手段は印のファイル名で決める。中身が読めなくても飛ばし、読めなかったことを残す。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-123000" / "audio.wav")
     (_marked_work(audio) / "0-16000.onnxruntime_haas-ja-v1.5-int8.started").write_bytes(b"\xff not json")
@@ -257,7 +267,7 @@ async def test_mark_of_a_recognizer_outside_the_candidates_does_not_skip_anythin
     """候補に無い手段の印（古い印など）は飛ばす判断に使わない。記録には残り、区間の結果を保存したら消す。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-123500" / "audio.wav")
     work = _marked_work(audio)
@@ -285,7 +295,7 @@ async def test_marked_recognizer_is_retried_when_no_ready_alternative_remains(tm
 
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, *others, unready=others)
+    _plan(monkeypatch, tcpp(), *others, unready=others)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-124000" / "audio.wav")
     mark = _marked_work(audio) / "16000-32000.onnxruntime_haas-ja-v1.5-int8.started"
@@ -311,7 +321,7 @@ async def test_normal_run_leaves_no_mark_and_starts_no_process(tmp_path, monkeyp
 
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP)
+    _plan(monkeypatch, tcpp())
     marks_seen: list[list[str]] = []
     in_runtime = False
     runtime = st.file_transcription._RUNTIMES["onnxruntime"]
@@ -355,7 +365,7 @@ async def test_load_error_requires_setup_and_is_not_retried(tmp_path, monkeypatc
     """AC-9: 読み込めない（例外）→ doggies は落ちず、理由が残り、準備が必要なままにする。読み直さない。 # [LOGIC]"""
     fake = FakeOnnx(load_error=ModelLoadError("onnx load error (status 4)"))
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-130000" / "audio.wav")
 
@@ -376,7 +386,7 @@ async def test_audio_other_than_16bit_requires_conversion(tmp_path, monkeypatch)
     """AC-9: 16 bit でない音声は読み込みもせず、理由を残して次の手段へ（16 bit なら直して渡す。#3215）。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = tmp_path / "20261113-131000" / "audio.wav"
     audio.parent.mkdir(parents=True)
@@ -396,7 +406,7 @@ async def test_whole_file_path_marks_and_skips_like_an_interval(tmp_path, monkey
     """WAV でない音声（区間に切らずに 1 回で渡す経路）でも、残った印の手段を飛ばす。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = tmp_path / "20261113-132000" / "audio.wav"
     audio.parent.mkdir()
@@ -423,7 +433,7 @@ async def test_reused_interval_clears_a_mark_left_after_its_result_was_saved(tmp
     """
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = tmp_path / "20261113-133000" / "audio.wav"
     if wav:
@@ -466,7 +476,7 @@ async def test_48khz_stereo_is_converted_and_transcribed_without_falling_back(tm
     """#3215 AC-1・AC-3: 48 kHz・ステレオは 16 kHz・mono に直して渡し、次の手段に回らない。 # [LOGIC]"""
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     cli = _next(monkeypatch)
     audio = _stereo_48k(tmp_path / "20261114-100000" / "audio.wav")
 
@@ -493,7 +503,7 @@ async def test_16khz_mono_is_passed_as_before(tmp_path, monkeypatch):
 
     fake = FakeOnnx()
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP, NEXT)
+    _plan(monkeypatch, tcpp(), NEXT)
     _next(monkeypatch)
     audio = _audio(tmp_path / "20261114-101000" / "audio.wav")
 
@@ -558,7 +568,7 @@ def _empty_speech(monkeypatch) -> list[str]:
 @pytest.mark.asyncio
 async def test_failed_alternative_releases_only_skipped_mark_for_next_run(tmp_path, monkeypatch):
     """#3292 AC-1/3: native強制終了の印→代替空→解除→次回成功。成功済み区間は再利用。"""
-    qwen = dataclasses.replace(TCPP, model="haas-ja-v1.5-int8")
+    qwen = dataclasses.replace(tcpp(), model="haas-ja-v1.5-int8")
     audio = _audio(tmp_path / "20261117-120000" / "audio.wav")
     _qwen_crash(audio, tmp_path, 2)
     _plan(monkeypatch, NEXT, qwen)
@@ -593,7 +603,7 @@ async def test_failed_alternative_releases_only_skipped_mark_for_next_run(tmp_pa
 @pytest.mark.asyncio
 async def test_persistent_native_crash_alternates_with_failed_alternative(tmp_path, monkeypatch):
     """#3292 AC-2: 強制終了→Qwenを飛ばして失敗・解除→次回強制終了。同一実行のループなし。"""
-    qwen = dataclasses.replace(TCPP, model="haas-ja-v1.5-int8")
+    qwen = dataclasses.replace(tcpp(), model="haas-ja-v1.5-int8")
     audio = _audio(tmp_path / "20261117-121000" / "audio.wav", seconds=1)
     _qwen_crash(audio, tmp_path, 1)
     work = _work(audio)
@@ -612,7 +622,7 @@ async def test_persistent_native_crash_alternates_with_failed_alternative(tmp_pa
 
 def test_retry_mark_clear_failure_is_logged_without_claiming_release(tmp_path, monkeypatch):
     """#3292: 削除が拒否されたら既存の失敗記録へ残し、解除済みと記録しない。"""
-    qwen = dataclasses.replace(TCPP, model="haas-ja-v1.5-int8")
+    qwen = dataclasses.replace(tcpp(), model="haas-ja-v1.5-int8")
     plan = Plan(Purpose.POST_MEETING, "ja", (NEXT, qwen), (), ())
     mark = st._mark_path(tmp_path, "0-16000", qwen)
     mark.write_text("{}")

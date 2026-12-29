@@ -103,7 +103,8 @@ async def test_sessions_on_local_document(tmp_path, monkeypatch):
         <button id="hangup-button" aria-label="Leave call" hidden
           onclick="window.left=(window.left||0)+1">Leave</button>"""
     url = "data:text/html," + quote(html)
-    async with asyncio.timeout(20), edge_context(executable, ["--headless=new"], None, None) as (_, page):
+    # 実物の Edge の起動を含む。並列で回すと 20 秒を超えることがある（#576）。
+    async with asyncio.timeout(60), edge_context(executable, ["--headless=new"], None, None) as (_, page):
         state = tmp_path / "state.json"
         state.write_text("{}")
         teams = browser.TeamsSession(url, display_name="Bot", consent_message="開始")

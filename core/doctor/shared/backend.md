@@ -10,6 +10,7 @@
   実行中に出た場合は見張りの記録で、子は直前に配った世代で続く（期限切れなら子のファイルは消える）。`credentials_missing` が実行中に出たら host がログアウトしたので、子のファイルを消している。
   `cli_missing` / `cli_start_failed` / `cli_io_failed` / `cli_exited_without_save` は更新に使う同梱 CLI の起動を点検する。`save_unconfirmed` は 60 秒以内に保存を確認できなかった状態で、認可取り消しと断定しない。
   同じ世代の更新は 60 秒間隔で最大 3 回で、`refresh_exhausted` の後も正本の変更監視は続く。host の CLI でログイン状態を確かめ、必要なら再ログインする。
+  `work_cleanup_failed` は更新器の作業ディレクトリ（一時フォルダの `doggies-{provider}-refresh-*`）を、止めた後にやり直しても消せなかった記録で、直前の更新の outcome とは別に出る。更新器が書いたものが残りうるので、その一時フォルダを消す（Windows で更新器を止めた直後にディレクトリが掴まれたまま、など。#576）。
   `cancelled` / `stopped` は run / worker の終了。秘密値は記録しない。子に API キー・長命トークンが渡る経路でこの見張りが動いていたら、経路選択の不具合として扱う。
 - `auth_retry` — 隔離した子が認証エラーを受けたとき、host の配り直しを待って続きから再開する再試行（#2876）。子の RunLog に出る。`payload.provider`（`claude` / `codex`）と `payload.stage` で読み分ける。
   対象は、子の設定ホームの認証ファイルが host から配られた写しの経路だけ（API キー・長命トークン・非隔離では出ない）。`attempt` は doggies の追加試行の番号で最大 3（`max_retries`）、`interval_seconds` は待機秒数（20）。CLI 内部の短い再試行はここに数えない。

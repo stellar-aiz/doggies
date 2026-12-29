@@ -25,7 +25,7 @@ from doggies.commands import session_lock
 from doggies.commands.doberman import context_files, conversations, doctor, patrol_all
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 from doggies.services.runlog import RunLog
-from tests.commands.conftest import read_runlog_events
+from tests.commands.conftest import read_runlog_events, take_after_kill
 
 KEY = "sk1-" + "c" * 32
 OTHER = "sk1-" + "d" * 32
@@ -179,7 +179,7 @@ def test_killed_holder_releases_without_manual_cleanup(tmp_path, local, kind):
     finally:
         holder.kill()
         holder.wait(30)
-    with take():
+    with take_after_kill(take, SessionBusy):
         pass
     assert _locks(project) == []
 

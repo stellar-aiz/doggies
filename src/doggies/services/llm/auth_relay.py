@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -48,6 +50,9 @@ REFRESH_MARGIN = 300.0
 REFRESH_TIMEOUT = 60.0
 REFRESH_BACKOFF_SECONDS = 60.0
 REFRESH_MAX_ATTEMPTS = 3
+# 更新器を止めた直後は、Windows が作業ディレクトリをまだ掴んでいることがある（#576）。
+CLEANUP_ATTEMPTS = 20
+CLEANUP_INTERVAL_SECONDS = 0.1
 _REPARSE_POINT = 0x400
 
 RETRY_EVENT = "auth_retry"
@@ -112,7 +117,7 @@ def _event(runlog, name: str, **fields) -> None:
 
 
 def emit(provider: str, outcome: str) -> None:
-    """``CredentialRelay`` の外（起動前の失敗）から同じ名前で記録する。"""
+    """``CredentialRelay`` の外（起動前の失敗・更新器の後片付け）から同じ名前で記録する。"""
     _event(runlog_module.current_runlog(), EVENT, provider=provider, outcome=outcome, route=ROUTE)
 
 
@@ -263,43 +268,69 @@ def refresh(provider: Provider, before: str, stop: threading.Event) -> str:
 
     stdout/stderr はアカウント・資格情報を含み得るので保持しない。固定の outcome を返す。
     """
-    with tempfile.TemporaryDirectory(prefix=f"doggies-{provider.name}-refresh-") as temp:
-        work = Path(temp)
-        updater = provider.updater(work)
-        if updater is None:
-            return "cli_missing"
+    work = Path(tempfile.mkdtemp(prefix=f"doggies-{provider.name}-refresh-"))
+    try:
+        return _run_updater(provider, before, stop, work)
+    finally:
+        _remove_work(provider, work)
+
+
+def _run_updater(provider: Provider, before: str, stop: threading.Event, work: Path) -> str:
+    """``refresh`` の本体。``work`` の後片付けは呼び出し側が持つ。"""
+    updater = provider.updater(work)
+    if updater is None:
+        return "cli_missing"
+    try:
+        proc = subprocess.Popen(  # noqa: S603  同梱の固定実行ファイルと固定引数のみ
+            updater.argv,
+            cwd=work,
+            env=updater.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+        )
+    except OSError:
+        return "cli_start_failed"
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(updater.requests)
+        proc.stdin.flush()
+        deadline = time.monotonic() + REFRESH_TIMEOUT
+        while not stop.wait(0.25):
+            if _saved_new_token(provider, before):
+                return "saved"
+            if proc.poll() is not None:
+                log.info("auth_relay: provider=%s updater_returncode=%s", provider.name, proc.returncode)
+                return "cli_exited_without_save"
+            if time.monotonic() >= deadline:
+                return "save_unconfirmed"
+        return "cancelled"
+    except CredentialError as exc:
+        return str(exc)
+    except OSError:
+        return "cli_io_failed"
+    finally:
+        _stop_updater(proc)
+
+
+def _remove_work(provider: Provider, work: Path) -> None:
+    """更新器の作業ディレクトリを消す。更新器が書いたものが残らないよう、すぐには諦めない。
+
+    Windows では更新器を止めた直後もしばらくディレクトリが掴まれていることがあるので、間をおいてやり直す。
+    それでも消せなければ例外にせず ``work_cleanup_failed`` を残す（更新の outcome は変えない）。
+    """
+    for attempt in range(CLEANUP_ATTEMPTS):
         try:
-            proc = subprocess.Popen(  # noqa: S603  同梱の固定実行ファイルと固定引数のみ
-                updater.argv,
-                cwd=work,
-                env=updater.env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=os.name != "nt",
-            )
+            shutil.rmtree(work)
+            return
+        except FileNotFoundError:
+            return
         except OSError:
-            return "cli_start_failed"
-        try:
-            assert proc.stdin is not None
-            proc.stdin.write(updater.requests)
-            proc.stdin.flush()
-            deadline = time.monotonic() + REFRESH_TIMEOUT
-            while not stop.wait(0.25):
-                if _saved_new_token(provider, before):
-                    return "saved"
-                if proc.poll() is not None:
-                    log.info("auth_relay: provider=%s updater_returncode=%s", provider.name, proc.returncode)
-                    return "cli_exited_without_save"
-                if time.monotonic() >= deadline:
-                    return "save_unconfirmed"
-            return "cancelled"
-        except CredentialError as exc:
-            return str(exc)
-        except OSError:
-            return "cli_io_failed"
-        finally:
-            _stop_updater(proc)
+            if attempt == CLEANUP_ATTEMPTS - 1:
+                emit(provider.name, "work_cleanup_failed")
+                return
+            time.sleep(CLEANUP_INTERVAL_SECONDS)
 
 
 def _stop_updater(proc: subprocess.Popen[bytes]) -> None:
@@ -411,7 +442,13 @@ class CredentialRelay:
         except BaseException:
             self.delivery.close()
             raise
-        self.thread = threading.Thread(target=self._loop, name=f"{self.provider.name}-auth-relay", daemon=True)
+        # 見張りの中（更新器の後片付け）からも同じ RunLog に残せるよう、呼び出し側の文脈を引き継ぐ。
+        self.thread = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(self._loop,),
+            name=f"{self.provider.name}-auth-relay",
+            daemon=True,
+        )
         self.thread.start()
 
     def close(self) -> None:

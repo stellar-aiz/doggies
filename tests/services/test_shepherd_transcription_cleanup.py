@@ -15,7 +15,7 @@ from doggies.services import shepherd_transcription as st
 from doggies.services.runlog import RunLog
 from tests.services._fake_onnx_speech import FakeModel, FakeOnnx, install
 from tests.services.test_shepherd_transcription import _events
-from tests.services.test_shepherd_transcription_in_process import TCPP, _audio, _named, _plan
+from tests.services.test_shepherd_transcription_in_process import _audio, _named, _plan, tcpp
 
 TS = "20261223-162608"
 
@@ -32,7 +32,7 @@ def _use(monkeypatch, *, fail_interval: int | None = None) -> FakeOnnx:
 
     fake = FakeOnnx(on_run=on_run, text=lambda number: f"発言{number}")
     install(monkeypatch, fake)
-    _plan(monkeypatch, TCPP)
+    _plan(monkeypatch, tcpp())
     return fake
 
 

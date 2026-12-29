@@ -864,7 +864,18 @@ def test_dry_run_and_only_require_scan(tmp_path: Path) -> None:
 
 from tests.commands.test_shepherd_session_guard import _held_by_someone, _start_holder  # noqa: E402
 
-_LOCK_DIR = Path(".doggies/shepherd/session-locks")
+from doggies.commands import session_lock  # noqa: E402
+
+
+def _lock_dir(project: Path, ts: str) -> Path:
+    """会議のロックの置き場。製品と同じ決まり（``session_lock._lock_place``）で求める（#576）。
+
+    macOS・Linux はプロジェクト内（``.doggies/shepherd/session-locks``）、Windows は端末内の領域（#201）。
+    """
+    place = session_lock._lock_place(project, "shepherd", f"{ts}.lock")
+    if place.project_fd is not None:
+        os.close(place.project_fd)
+    return place.root / place.reldir
 
 
 def test_list_recordings_marks_a_held_session_busy_and_leaves_the_holder_alone(tmp_path: Path) -> None:
@@ -895,14 +906,16 @@ def test_list_recordings_does_not_probe_minuted_sessions(tmp_path: Path) -> None
 
     assert by_ts["20261101-100000"]["busy"] is False
     # 議事録済みは確かめない＝一覧のたびに過去セッションのロックファイルを増やさない
-    assert not (tmp_path / _LOCK_DIR / "20261101-100000.lock").exists()
-    assert (tmp_path / _LOCK_DIR / "20261101-090000.lock").exists()
+    assert not (_lock_dir(tmp_path, "20261101-100000") / "20261101-100000.lock").exists()
+    assert (_lock_dir(tmp_path, "20261101-090000") / "20261101-090000.lock").exists()
 
 
 def test_list_recordings_reports_an_unverifiable_lock_with_its_cause(tmp_path: Path) -> None:
     _session(tmp_path, "20261101-100000", "[onsite] 置き場が壊れている。\n")
-    # ロックの置き場（.doggies/shepherd/session-locks）を作れない状態
-    (tmp_path / ".doggies" / "shepherd").write_text("not a directory", encoding="utf-8")
+    # ロックの置き場を作れない状態（置き場の親をファイルにする）
+    blocked = _lock_dir(tmp_path, "20261101-100000").parent
+    blocked.parent.mkdir(parents=True, exist_ok=True)
+    blocked.write_text("not a directory", encoding="utf-8")
 
     result = CliRunner().invoke(cli, ["shepherd", "list-recordings", "--json", "--", str(tmp_path)])
 

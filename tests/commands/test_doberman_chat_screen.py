@@ -69,7 +69,8 @@ for raw in sys.stdin.buffer:
 
 
 async def until(predicate):
-    async with asyncio.timeout(5):
+    # 子の起動を待つことがある。並列で回すと 5 秒を超えることがある（#576）。
+    async with asyncio.timeout(30):
         while not predicate():
             await asyncio.sleep(0.01)
 
