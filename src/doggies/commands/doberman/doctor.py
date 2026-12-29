@@ -27,13 +27,13 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
-容量の整理（groom）は候補の id、理由と合計サイズを出す。規則 6 は旧目次で、旧版利用終了・原本との差・未移行を
-groom_excluded / groom_kept の reason で判別する。規則 5 は会話用フォルダの dog、conversation、last_used、path を出す。
-発言のある会話のうち、30 日未満・フォルダなしは groom_conversations_scanned の件数、読めない会話は
-groom_excluded と chat_unreadable に出す。logs_listed は削除時に犬の全件を数えた回数。実行ログの保護は
-run_active・summary_unreadable・run_state_unknown（作成直後）。groom_logs_scanned の rule 4 は終了済みなら日数によらず
-候補（自動は30日未満を too_recent。旧版の within_newest・kept_newest は直近20件）、8 は30日以上（未満は kept_recent）。
-並行走査の単位は sessions（1 合成前の録音・2 文字起こしの途中経過・3 録音。7 は欠番）、logs（4・8）、conversations（5）
+容量の整理（groom）は候補の id、理由と合計サイズを出す。規則 6（旧目次）・8（案件内の旧ログ）は #572 で欠番で
+走査も削除もせず、id は path_not_allowed。過去の rule 6・8・retired_index・kept_recent・kept_newest 等は旧版の記録。
+規則 5 は会話用フォルダの dog、conversation、last_used、path を出す。発言のある会話のうち、30 日未満・
+フォルダなしは groom_conversations_scanned の件数、読めない会話は groom_excluded と chat_unreadable に出す。
+logs_listed は削除時に犬の全件を数えた回数。実行ログの保護は run_active・summary_unreadable・run_state_unknown
+（作成直後）。groom_logs_scanned は rule 4 だけで終了済みなら日数によらず候補（自動は30日未満を too_recent）。
+並行走査の単位は sessions（1 合成前の録音・2 文字起こしの途中経過・3 録音。7 は欠番）、logs（4）、conversations（5）
 1〜3 を自動で残した理由は groom_kept の permission_required（設定 OFF）か too_recent（会議から30日未満、#567）。
 groom_scanned は単位ごとの件数と elapsed_ms を出す。失敗は groom_scan_failed の unit と例外の型（reason）、
 groom_planned の failed_units に出し、ほかの単位の候補は出す。一覧は保存せず、形に合わない id は path_not_allowed。

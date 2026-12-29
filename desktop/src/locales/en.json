@@ -846,8 +846,6 @@
   "自社の名簿": "Own company roster",
   "容量を減らす": "Free up space",
   "消してよい録音や古い実行ログを選んで削除します": "Choose old recordings and run logs to delete",
-  "案件内に残る30日以上前の旧実行ログです": "Legacy logs in the project from runs at least 30 days ago",
-  "共有先全員の旧実行ログ（同期でできた複製を含みます）": "Legacy logs for everyone sharing this project, including sync duplicates",
   "実行中のため": "The run is still in progress",
   "実行状態を確認できないため": "The run status could not be checked",
   "この端末に残る終了済みの実行ログです": "Logs of finished runs on this device",

@@ -1,7 +1,8 @@
 """容量の整理で扱う実行ログの列挙と、保存条件の照合。
 
 端末内のログ（規則 4）の手動の候補は終了済みかと安全則だけで決め、日数も順位も見ない（Issue #571）。
-30 日の保存期間は自動整備だけが ``groom._auto_hold`` で守る。案件内の旧ログ（規則 8）は従来どおり 30 日以上前だけ。
+30 日の保存期間は自動整備だけが ``groom._auto_hold`` で守る。
+案件内の旧実行ログ（``.doggies/logs``）は扱わない（Issue #572）。
 """
 
 from __future__ import annotations
@@ -13,8 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 from doggies.commands import pinned_files
-from doggies.commands.doberman.groom_rules import LEGACY_LOG, MIN_AGE, SAFE, TS, stamp_from_name
-from doggies.paths import LOGS_DIR, is_reparse_point
+from doggies.commands.doberman.groom_rules import MIN_AGE, SAFE, TS, stamp_from_name
+from doggies.paths import is_reparse_point
 
 _RUN_NAME = re.compile(rf"({TS})-{SAFE}\Z")
 _ENDED = ("completed", "failed")
@@ -38,10 +39,10 @@ def _live_run(path: Path) -> bool:
     return not is_reparse_point(path) and path.is_dir()
 
 
-def run_state(base: Path, parent: Path, name: str, now: datetime, rule: int) -> str | None:
+def run_state(base: Path, parent: Path, name: str, now: datetime) -> str | None:
     """消してよければ None、残すなら理由名。走査時・適用時の両方で同じ判定をする。
 
-    旧ログ（規則 8）は従来どおり 30 日未満を ``too_recent`` で残す。端末内のログ（規則 4）は日数で外さない。
+    日数では外さない（30 日の保存期間は自動整備だけが守る）。
 
     ``summary.json`` が読めて ``status`` が completed / failed なら終了済み。running は日数を問わず
     ``run_active``、読めないものは日数を問わず ``summary_unreadable``。無い・終了以外の status は、
@@ -49,8 +50,6 @@ def run_state(base: Path, parent: Path, name: str, now: datetime, rule: int) -> 
     30 日以上そのままの実行は無いので、終了済みと同じに扱う。
     """
     stamp = stamp_from_name(name)
-    if rule == LEGACY_LOG and (stamp is None or now - stamp < MIN_AGE):
-        return "too_recent"
     try:
         summary_file = base / parent / name / "summary.json"
         if os.path.lexists(summary_file) and not stat.S_ISREG(summary_file.lstat().st_mode):
@@ -68,12 +67,8 @@ def run_state(base: Path, parent: Path, name: str, now: datetime, rule: int) -> 
     return None
 
 
-def legacy_linked(project: Path) -> bool:
-    return is_reparse_point(project / LOGS_DIR.parent) or is_reparse_point(project / LOGS_DIR)
-
-
 class RunNames:
-    """規則 4・8 の適用の間だけ、犬ごとの RunLog の一覧を使い回す（Issue #353）。
+    """規則 4 の適用の間だけ、犬ごとの RunLog の一覧を使い回す（Issue #353）。
 
     一覧は対象が実名（大文字小文字まで一致）のフォルダかを確かめるためだけに使う。対象が保持した一覧に
     あり、いまもリンクでないフォルダなら取り直さない。無ければ取り直す（外で増えたログを拾う）。
@@ -86,10 +81,8 @@ class RunNames:
         self._runs: dict[Path, set[str]] = {}
         self.listed = 0
 
-    def state(self, base: Path, rule: int, parent: Path, name: str, now: datetime) -> str | None:
+    def state(self, base: Path, parent: Path, name: str, now: datetime) -> str | None:
         root = base / parent
-        if rule == LEGACY_LOG and legacy_linked(base):
-            return "linked_entry"
         if is_reparse_point(root):
             return "linked_entry"
         runs = self._runs.get(root)
@@ -99,4 +92,4 @@ class RunNames:
             self._runs[root] = runs
         if name not in runs:
             return "missing"
-        return run_state(base, parent, name, now, rule)
+        return run_state(base, parent, name, now)
