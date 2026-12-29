@@ -85,7 +85,7 @@ CHECK_DIAGNOSTICS = {
     ),
     # 確認の記録 patrol-check.json の読み書き（#223）。
     "patrol_check_unreadable": (("reason",), (), (), False),
-    # patrol の groom_kept.permission_required は規則1〜3の案件の録音の自動削除 OFF、too_recent は会議から30日未満
+    # groom_kept.permission_required は素材の自動削除 OFF、too_recent は会議から30日未満
     # （Issue #567）。自動整備は容量を測らず freed_bytes を残さない（Issue #588）。
     "patrol_groom_failed": (("reason",), (), (), True),
     "patrol_check_write_failed": (("reason",), (), (), True),

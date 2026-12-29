@@ -2,8 +2,8 @@
 
 ## 規則
 
-会議フォルダの規則 1〜3 は、対象の種類だけで決める（Issue #567）。議事録・文字起こし本文・合成の成否は問わず、
-完成した ``transcript.txt`` と議事録は対象にしない。手動ではいつでも選んで消せる。自動整備（``groom.automatic``）は
+会議フォルダの規則 1〜3・9 は、対象の種類だけで決める（Issue #567）。議事録・文字起こし本文・合成の成否は問わず、
+議事録と生成結果の管理情報は対象にしない。手動ではいつでも選んで消せる。自動整備（``groom.automatic``）は
 案件の設定 ``doberman.auto_delete_recordings`` が ON（未設定を含む）で、会議の日時から 30 日以上経ったものだけを消す。
 
 1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 合成前の録音
@@ -17,6 +17,8 @@
 6. 欠番（旧4目次の規則。Issue #572 で容量の整理の対象から外した。``r6:`` の id は ``path_not_allowed``）
 7. 欠番（議事録の無い古い録音の規則。Issue #567 で規則 1〜3 に統合した。``r7:`` の id は ``path_not_allowed``）
 8. 欠番（案件内の旧実行ログの規則。Issue #572 で外した。``r8:`` の id は ``path_not_allowed``）
+
+9. 会議の文字起こし本文（transcript.txt・transcript.live.txt）
 
 欠番の番号は詰めない（過去の候補 id が別の規則に読まれないようにする）。
 旧目次・案件内の旧実行ログ（``.doggies/logs``）は走査せず、消さない（既存のファイルはそのまま残る）。
@@ -88,6 +90,14 @@ RULES: dict[int, Rule] = {
         text="会議の録音です（合成済み・取り込んだ録音）",
         loses="この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）",
         shape=re.compile(rf"{_SESSION}/({_AUDIO})\Z"),
+    ),
+    9: Rule(
+        auto_policy="recording_retention",
+        unit="sessions",
+        reason="transcript",
+        text="文字起こし本文（ライブを含む）",
+        loses="文字起こし本文からの議事録の再作成",
+        shape=re.compile(rf"{_SESSION}/(transcript(?:\.live)?\.txt)\Z"),
     ),
     LOCAL_LOG: Rule(
         auto_policy="run_retention",

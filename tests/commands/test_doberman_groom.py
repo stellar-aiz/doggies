@@ -157,7 +157,7 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     delete = groom._delete
 
     def fail_one(root, parent, name, **kwargs):
-        if parent.name == ts["c"]:
+        if parent.name == ts["c"] and name == "audio.wav":
             raise PermissionError()
         return delete(root, parent, name, **kwargs)
 
@@ -171,7 +171,8 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     assert not (sessions / ts["a"] / "transcription").exists()
     assert not (sessions / ts["d"] / "audio.wav").exists()
     assert (sessions / ts["c"] / "audio.wav").exists()  # 失敗した 1 件
-    for name in ("transcript.txt", "manifest.json", ".post-meeting-result.json"):
+    assert not (sessions / ts["a"] / "transcript.txt").exists()
+    for name in ("manifest.json", ".post-meeting-result.json"):
         assert (sessions / ts["a"] / name).exists()
     assert (project / f"1_Communication/Minutes/{ts['a']}_会議.md").is_file()
     for key in ("b", "e", "g"):
@@ -189,7 +190,7 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     assert summary["deleted"] == len(deleted) > 0 and summary["failed"] == len(failed) == 1
     assert summary["kept"] == len(kept) > 0  # 要否判定と実行で同じ候補を 1 回ずつ残す。実行の数は重複しない
     assert failed[0]["id"] == f"r3:{ts['c']}:audio.wav" and failed[0]["reason"] == "PermissionError"
-    assert {item["rule"] for item in deleted} == {2, 3, 4, 5}
+    assert {item["rule"] for item in deleted} == {2, 3, 4, 5, 9}
     assert "freed_bytes" not in summary and not [item for item in deleted if "size_bytes" in item]
     assert not [e for e in events if e["event"] == "groom_candidate" and "size_bytes" in e["payload"]]
     doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project)])
@@ -236,12 +237,21 @@ def test_automatic_deletes_exactly_from_30_days_after_the_meeting(tmp_path, sett
     (folder / "audio.m4a").write_bytes(b"m4a")
     if setting is not None:
         project_settings.set_value(project, "doberman.auto_delete_recordings", setting)
-    targets = ("onsite.wav", "remote.wav", "transcription", "audio.wav", "audio.m4a")
+    (folder / "transcript.live.txt").write_bytes(b"live")
+    targets = (
+        "onsite.wav",
+        "remote.wav",
+        "transcription",
+        "audio.wav",
+        "audio.m4a",
+        "transcript.txt",
+        "transcript.live.txt",
+    )
     clock = lambda: meeting + timedelta(days=30) + offset  # noqa: E731
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         groom.automatic(project, log, clock=clock, execute_if=lambda _: True)
     assert [(folder / name).exists() for name in targets] == [not deleted] * len(targets)
-    assert (folder / "transcript.txt").is_file() and (folder / "manifest.json").is_file()
+    assert (folder / "manifest.json").is_file()
 
 
 def test_plan_lists_candidates_and_deletes_nothing(tmp_path):
@@ -281,7 +291,9 @@ def test_every_recording_and_transcription_work_is_offered_whatever_else_the_mee
         (folder / "transcription").mkdir()
     _, payload = _groom(project)
     names = ("onsite.wav", "remote.wav", "transcription") + (() if mixed == "missing" else ("audio.wav",))
-    rules = {"onsite.wav": 1, "remote.wav": 1, "transcription": 2, "audio.wav": 3}
+    if transcript is not None:
+        names += ("transcript.txt",)
+    rules = {"transcript.txt": 9, "onsite.wav": 1, "remote.wav": 1, "transcription": 2, "audio.wav": 3}
     expected = {f"r{rules[name]}:{_ts(now, days)}:{name}" for days in (2, 40) for name in names}
     assert {item["id"] for item in payload["candidates"]} == expected
     assert payload["excluded"] == []
@@ -356,7 +368,11 @@ def test_automatic_rechecks_lock_links_and_retention_under_the_lock(tmp_path, mo
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
     kept = {e["payload"]["id"]: e["payload"]["reason"] for e in _run_log_events(project) if e["event"] == "groom_kept"}
-    assert kept == {f"r3:{busy.name}:audio.wav": "session_busy", f"r3:{linked.name}:audio.wav": "linked_entry"}
+    assert kept == {
+        f"r3:{busy.name}:audio.wav": "session_busy",
+        f"r9:{busy.name}:transcript.txt": "session_busy",
+        f"r3:{linked.name}:audio.wav": "linked_entry",
+    }
     assert (busy / "audio.wav").is_file() and os.path.lexists(linked / "audio.wav") and outside.is_dir()
     assert not (old / "audio.wav").exists()
     # 走査の後に設定が OFF になった・会議の日時が読めない・欠番の規則（旧目次、#572）の id は、自動の適用で消さない
@@ -583,9 +599,10 @@ def test_busy_meeting_is_not_a_candidate(tmp_path):
     with session_lock.acquire_session_lock(project, ts["a"], dog="shepherd"):
         _, payload = _groom(project)
     # 実行ログ（規則 4）の名前にも同じ日時が入るので、会議の規則だけを見る。
-    assert not [item for item in payload["candidates"] if ts["a"] in item["id"] and item["rule"] in (1, 2, 3)]
+    assert not [item for item in payload["candidates"] if ts["a"] in item["id"] and item["rule"] in (1, 2, 3, 9)]
     excluded = [e["payload"] for e in _events(project) if e["event"] == "groom_excluded"]
     assert {(item["id"], item["reason"]) for item in excluded if f":{ts['a']}:" in item.get("id", "")} == {
+        (f"r9:{ts['a']}:transcript.txt", "session_busy"),
         (f"r2:{ts['a']}:transcription", "session_busy"),
         (f"r3:{ts['a']}:audio.wav", "session_busy"),
     }
@@ -663,7 +680,7 @@ def test_every_scanned_id_is_one_that_apply_accepts(tmp_path, monkeypatch):
     make_folder("husky", project, key)
     code, payload = _groom(project)
     assert code == 0
-    assert {item["rule"] for item in payload["candidates"]} == {1, 2, 3, 4, 5}
+    assert {item["rule"] for item in payload["candidates"]} == {1, 2, 3, 4, 5, 9}
     for item in payload["candidates"]:
         assert groom._target(project, item["id"]) == (item["rule"], tuple(item["id"].split(":")[1:]))
 
@@ -895,8 +912,8 @@ def test_manual_scan_does_not_count_days_or_read_minutes_and_transcripts(tmp_pat
         early, _, _ = groom.scan(project, log=log, now=now)
         later, _, _ = groom.scan(project, log=log, now=now + timedelta(days=25))
     assert f"r3:{ts['b']}:audio.wav" in {item["id"] for item in early}
-    sessions = {item["id"] for item in early if item["rule"] in (1, 2, 3)}
-    assert sessions == {item["id"] for item in later if item["rule"] in (1, 2, 3)}
+    sessions = {item["id"] for item in early if item["rule"] in (1, 2, 3, 9)}
+    assert sessions == {item["id"] for item in later if item["rule"] in (1, 2, 3, 9)}
     assert opened == []
 
 
@@ -1186,7 +1203,7 @@ def test_progress_streams_each_unit_then_the_final_result(tmp_path):
     assert final["event"] == "groom_planned"
     by_unit = {line["payload"]["unit"]: line["payload"] for line in scanned}
     assert {unit: payload["rules"] for unit, payload in by_unit.items()} == {
-        "sessions": [1, 2, 3],
+        "sessions": [1, 2, 3, 9],
         "logs": [4],
         "conversations": [5],
     }
@@ -1298,7 +1315,7 @@ def test_a_failed_unit_keeps_the_other_units_candidates(tmp_path, monkeypatch):
     final = lines[-1]
     assert final["level"] == "error"
     assert final["payload"]["failed_units"] == [{"unit": "conversations", "rules": [5], "reason": "RuntimeError"}]
-    assert {item["rule"] for item in final["payload"]["candidates"]} == {1, 2, 3, 4}
+    assert {item["rule"] for item in final["payload"]["candidates"]} == {1, 2, 3, 4, 9}
     summary = _summary(project)
     assert summary["status"] == "failed"
     assert summary["failed_reasons"] == [{"reason": "groom_scan_failed", "count": 1}]
@@ -1727,3 +1744,30 @@ def test_manual_groom_reports_known_sizes_in_scan_and_apply(tmp_path):
     assert report["freed_bytes"] == sum(expected.values())
     applied = [e["payload"] for e in _events(project) if e["event"] == "groom_applied"][-1]
     assert applied["freed_bytes"] == sum(expected.values())
+
+
+def test_materials_retention_and_manual_cleanup(tmp_path):
+    from doggies.commands import project_settings
+
+    project = tmp_path / "project"
+    now = datetime(2026, 12, 29, 12)
+    old, recent = [_session(project, _ts(now, days), minutes=False) for days in (30, 1)]
+    for folder in (old, recent):
+        (folder / "audio.wav").unlink()
+    outside = old / "transcript.notes.txt"
+    outside.write_bytes(b"keep")
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        for _ in range(2):
+            groom.automatic(project, log, clock=lambda: now, execute_if=lambda _: True)
+    assert outside.read_bytes() == b"keep"
+    result = CliRunner().invoke(cli, ["shepherd", "list-recordings", str(project), "--json"])
+    assert result.exit_code == 0
+    recordings = json.loads(result.stdout.strip().splitlines()[-1])["payload"]["recordings"]
+    assert [item["session_ts"] for item in recordings] == [recent.name]
+    project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
+    done = _session(project, _ts(now, 2), minutes=True)
+    for folder in (done, recent):
+        code, report = _groom(project, f"r9:{folder.name}:transcript.txt")
+        assert code == 0 and len(report["deleted"]) == 1
+        assert not (folder / "transcript.txt").exists()
+    assert (done / ".post-meeting-result.json").is_file()

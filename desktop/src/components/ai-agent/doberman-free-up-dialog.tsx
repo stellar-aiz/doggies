@@ -37,12 +37,11 @@ import {
   type DobermanGroomReport,
 } from "@/lib/doberman"
 
-/** 規則ごとの（理由, 消すと失うもの）。CLI の `groom_rules.RULES` と同じ文で、辞書のキーになる。 */
+// 会議素材の走査は一括。表示だけ会議単位にし、削除時は確認済みの個別 ID を渡す。
+const MATERIAL_RULES = [1, 2, 3, 9]
+const displayRule = (rule: number) => MATERIAL_RULES.includes(rule) ? 1 : rule
 const RULE_TEXT: Record<number, [string, string]> = {
-  // 1〜3 は会議フォルダの対象の種類。議事録・文字起こしの有無や日数によらず選べる（Issue #567）。
-  1: ["合成前の録音です（onsite.wav・remote.wav）", "合成のやり直し（合成済みの録音が無ければ、この会議の録音そのもの。共有先からも原本が消えます）"],
-  2: ["文字起こしの途中経過のフォルダです", "文字起こしの再開・やり直し（やり直すときは最初からになります）"],
-  3: ["会議の録音です（合成済み・取り込んだ録音）", "この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）"],
+  1: ["議事録の素材", "録音・文字起こし本文・途中経過が共有先からも消え、素材から議事録を作り直せなくなります。議事録は残ります。"],
   // 4 は端末内の終了済みの実行ログ。件数・日数によらず選べる（Issue #571）。
   4: ["この端末に残る終了済みの実行ログです", "doctor が遡れる履歴"],
   5: ["30日以上使っていない会話の会話用フォルダです", "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）"],
@@ -109,7 +108,8 @@ function candidateLabel(item: Labelled): string {
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sizeOf = (items: { size_bytes: number }[]) => items.reduce((sum, item) => sum + item.size_bytes, 0)
 
-function CandidateRow({ item, checked, onChange }: {
+function CandidateRow({ item, checked, onChange, label }: {
+  label?: string
   item: Labelled & Pick<DobermanGroomCandidate, "size_bytes">
   checked?: boolean
   onChange?: (checked: boolean) => void
@@ -119,7 +119,7 @@ function CandidateRow({ item, checked, onChange }: {
     <div className="flex items-start gap-2 border-b py-2 last:border-b-0">
       {onChange && (
         <Checkbox
-          aria-label={uiT("{{value0}} を削除の対象にする", { value0: item.path })}
+          aria-label={uiT("{{value0}} を削除の対象にする", { value0: label ?? item.path })}
           className="mt-0.5"
           checked={checked}
           onCheckedChange={(next) => onChange(next === true)}
@@ -128,13 +128,24 @@ function CandidateRow({ item, checked, onChange }: {
       <div className="min-w-0 flex-1">
         <p className="flex justify-between gap-2 text-sm">
           {/* 折り返す（狭い幅でも会話の最後に使った日時を切らない、#3364） */}
-          <span className="min-w-0 break-words">{candidateLabel(item)}</span>
+          <span className="min-w-0 break-words">{label ?? candidateLabel(item)}</span>
           <span className="shrink-0 tabular-nums text-muted-foreground">{formatBytes(item.size_bytes)}</span>
         </p>
-        <p className="truncate font-mono text-xs text-muted-foreground">{item.path}</p>
+        {!label && <p className="truncate font-mono text-xs text-muted-foreground">{item.path}</p>}
       </div>
     </div>
   )
+}
+
+function selectionRows(items: DobermanGroomCandidate[]) {
+  const rows = new Map<string, DobermanGroomCandidate[]>()
+  for (const item of items) {
+    const key = displayRule(item.rule) === 1 ? item.path.slice(0, item.path.lastIndexOf("/")) : item.id
+    const row = rows.get(key)
+    if (row) row.push(item)
+    else rows.set(key, [item])
+  }
+  return [...rows.values()]
 }
 
 /**
@@ -153,6 +164,7 @@ function RuleGroup({ rule, items, state = "ready", selected, onToggle }: {
   useUiTranslation()
   const [reason, loses] = RULE_TEXT[rule] ?? [items[0]?.reason_text ?? String(rule), items[0]?.loses ?? ""]
   const ids = items.map((item) => item.id)
+  const rows = selectionRows(items)
   const ready = state === "ready"
   return (
     <AccordionItem value={String(rule)} disabled={!ready} role="group" aria-label={uiT(reason)}
@@ -175,7 +187,7 @@ function RuleGroup({ rule, items, state = "ready", selected, onToggle }: {
               <span className={state === "failed" ? "shrink-0 text-destructive" : "shrink-0 tabular-nums text-muted-foreground"}>
                 {state === "pending" && uiT("調査中")}
                 {state === "failed" && uiT("調べられませんでした")}
-                {ready && uiT("{{count}} 件・{{size}}", { count: items.length, size: formatBytes(sizeOf(items)) })}
+                {ready && uiT("{{count}} 件・{{size}}", { count: rows.length, size: formatBytes(sizeOf(items)) })}
               </span>
             </span>
             {loses && <span className="block text-xs font-normal text-muted-foreground">{uiT("消すと失うもの: {{value0}}", { value0: uiT(loses) })}</span>}
@@ -184,10 +196,18 @@ function RuleGroup({ rule, items, state = "ready", selected, onToggle }: {
         </div>
       </div>
       <AccordionContent className={selected ? "pb-2 pl-6" : "pb-2"}>
-        {items.map((item) => (
-          <CandidateRow key={item.id} item={item} checked={selected?.includes(item.id)}
-            onChange={onToggle && ((checked) => onToggle([item.id], checked))} />
-        ))}
+        {rows.map((row) => {
+          const first = row[0]
+          const label = rule === 1 ? uiT("会議 {{date}} · {{name}}", {
+            date: stampText(first.path.split("/").slice(-2)[0]),
+            name: row.map((item) => item.path.split("/").at(-1)).join(" · "),
+          }) : undefined
+          return (
+            <CandidateRow key={first.id} item={{ ...first, size_bytes: sizeOf(row) }} label={label}
+              checked={selected && row.every((item) => selected.includes(item.id))}
+              onChange={onToggle && ((checked) => onToggle(row.map((item) => item.id), checked))} />
+          )
+        })}
       </AccordionContent>
     </AccordionItem>
   )
@@ -197,12 +217,14 @@ type RuleState = "ready" | "pending" | "failed"
 
 /** 規則ごとに分ける（規則の順）。`pending`・`failed` の規則は候補が無くても見出しを出す。 */
 function groupByRule(items: DobermanGroomCandidate[], pending: number[] = [], failed: number[] = []) {
-  return [...new Set([...items.map((item) => item.rule), ...pending, ...failed])]
+  const waiting = pending.map(displayRule)
+  const errors = failed.map(displayRule)
+  return [...new Set([...items.map((item) => displayRule(item.rule)), ...waiting, ...errors])]
     .sort((a, b) => a - b)
     .map((rule) => ({
       rule,
-      items: items.filter((item) => item.rule === rule),
-      state: (failed.includes(rule) ? "failed" : pending.includes(rule) ? "pending" : "ready") as RuleState,
+      items: items.filter((item) => displayRule(item.rule) === rule),
+      state: (errors.includes(rule) ? "failed" : waiting.includes(rule) ? "pending" : "ready") as RuleState,
     }))
 }
 
@@ -291,6 +313,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
   const pendingRules = scan.status === "scanning" ? RULES.filter((rule) => !scan.progress.scannedRules.includes(rule)) : []
   const failedRules = scan.status === "ready" ? scan.plan.failed_units.flatMap((item) => item.rules) : []
   const chosen = confirmed ?? candidates.filter((item) => selected.includes(item.id))
+  const chosenCount = selectionRows(chosen).length
   const chosenBytes = sizeOf(chosen)
   const groups = groupByRule(candidates, pendingRules, failedRules)
   const canConfirm = chosen.length > 0
@@ -357,7 +380,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
             )}
             {candidates.length > 0 && (
               <p className="text-sm" role="status">
-                {uiT("選択: {{count}} 件・{{size}}", { count: chosen.length, size: formatBytes(chosenBytes) })}
+                {uiT("選択: {{count}} 件・{{size}}", { count: chosenCount, size: formatBytes(chosenBytes) })}
               </p>
             )}
           </div>
@@ -366,7 +389,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
         {step === "confirm" && (
           <div className="space-y-4">
             <p className="text-sm font-medium">
-              {uiT("{{count}} 件（{{size}}）を削除します。", { count: chosen.length, size: formatBytes(chosenBytes) })}
+              {uiT("{{count}} 件（{{size}}）を削除します。", { count: chosenCount, size: formatBytes(chosenBytes) })}
             </p>
             <Accordion type="multiple" value={openConfirmRules} onValueChange={setOpenConfirmRules}
               className="max-h-64 space-y-2 overflow-y-auto pr-1">
@@ -399,6 +422,9 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
               <p className="text-sm font-medium">
                 {uiT("削除しました: {{count}} 件（{{size}}）", { count: report.deleted.length, size: formatBytes(report.freed_bytes) })}
               </p>
+              {report.deleted.some((item) => displayRule(item.rule) === 1) && (
+                <p className="text-xs text-muted-foreground">{uiT("削除結果はファイル・フォルダごとに表示します。")}</p>
+              )}
               {report.deleted.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{uiT("削除したものはありません。")}</p>
               ) : (

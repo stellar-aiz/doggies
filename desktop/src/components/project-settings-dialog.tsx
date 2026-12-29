@@ -265,10 +265,10 @@ export function ProjectSettingsDialog({
                   onCheckedChange={(checked) => setForm((prev) => prev && { ...prev, deleteRecordings: checked === true })}
                   disabled={saving || (!form.autoPatrol && !form.deleteRecordings)}
                 />
-                <Label htmlFor={RECORDINGS_KEY}>{uiT("会議から30日以上経った録音を自動削除する")}</Label>
+                <Label htmlFor={RECORDINGS_KEY}>{uiT("会議から30日以上経った議事録の素材を自動削除する")}</Label>
               </div>
               <p id={`${RECORDINGS_KEY}-note`} className="pl-6 text-xs text-muted-foreground">
-                {uiT("合成前の録音と文字起こしの途中経過も含みます。削除すると録音から議事録を作り直せず、共有先からも消えます。議事録と文字起こし結果は残ります。")}
+                {uiT("合成前の録音とライブ文字起こしも含みます。録音・文字起こし本文・途中経過が共有先からも消え、素材から議事録を作り直せなくなります。議事録は残ります。")}
               </p>
             </div>
             <NotifySection

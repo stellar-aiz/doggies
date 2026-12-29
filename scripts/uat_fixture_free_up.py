@@ -179,6 +179,11 @@ def seed(home: Path) -> Path:
     _session(project, b, minutes=True, audio_seconds=10, transcription=True)
     # 30 日未満の会議（Issue #567: 手動ではいつでも選べる。自動整備は 30 日経つまで残す）
     folder_e = _session(project, e, minutes=False, audio_seconds=2, transcription=True)
+    _write(folder_e / "transcript.live.txt", "ライブ文字起こしの例")
+    retained = _session(project, _ts(now, 2), minutes=True, audio_seconds=1, transcription=False)
+    (retained / "audio.wav").unlink()
+    text_only = _session(project, _ts(now, 30), minutes=False, audio_seconds=1, transcription=False)
+    (text_only / "audio.wav").unlink()
     _wav(folder_e / "onsite.wav", 5)
     _wav(folder_e / "remote.wav", 5)
     # 議事録の無い会議、文字起こしも無い会議、合成前の録音だけの会議（どれも規則 1・3 で、議事録の有無を問わない）
@@ -205,8 +210,10 @@ def seed(home: Path) -> Path:
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
     empty = _fresh(home, EMPTY)
-    # 録音の無い会議（完成した transcript.txt は対象外なので候補にならない）
-    (_session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False) / "audio.wav").unlink()
+    # 管理情報だけが残った会議
+    metadata = _session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False)
+    for name in ("audio.wav", "transcript.txt"):
+        (metadata / name).unlink()
     # 実行中のログだけ（終了済みのログは日数によらず候補になるので置かない。#571）
     _runs(project_logs(empty, home=home), (now - timedelta(days=day) for day in range(1, 4)), status="running")
 
@@ -227,7 +234,14 @@ def seed(home: Path) -> Path:
 
     recent_ids = sorted(
         f"r{rule}:{e}:{name}"
-        for rule, name in ((1, "onsite.wav"), (1, "remote.wav"), (2, "transcription"), (3, "audio.wav"))
+        for rule, name in (
+            (1, "onsite.wav"),
+            (1, "remote.wav"),
+            (2, "transcription"),
+            (3, "audio.wav"),
+            (9, "transcript.txt"),
+            (9, "transcript.live.txt"),
+        )
     )
     payload = {
         "project": str(project),
@@ -243,6 +257,7 @@ def seed(home: Path) -> Path:
         "expected_candidates": sorted(
             [
                 *recent_ids,
+                *(f"r9:{stamp}:transcript.txt" for stamp in (a, b, c, f, text_only.name, retained.name)),
                 f"r2:{a}:transcription",
                 f"r2:{b}:transcription",
                 f"r3:{a}:audio.wav",

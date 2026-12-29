@@ -845,7 +845,7 @@
   "名簿を取り込む": "Import roster",
   "自社の名簿": "Own company roster",
   "容量を減らす": "Free up space",
-  "消してよい録音や古い実行ログを選んで削除します": "Choose old recordings and run logs to delete",
+  "議事録の素材や古い実行ログを選んで削除します": "Choose meeting materials and old run logs to delete",
   "実行中のため": "The run is still in progress",
   "実行状態を確認できないため": "The run status could not be checked",
   "この端末に残る終了済みの実行ログです": "Logs of finished runs on this device",
@@ -1303,6 +1303,9 @@
   "文字起こしの再開・やり直し（やり直すときは最初からになります）": "Resuming or redoing the transcription (redoing starts from the beginning)",
   "会議の録音です（合成済み・取り込んだ録音）": "Meeting recordings (mixed or imported)",
   "この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）": "This meeting's recording (minutes can no longer be regenerated from it). Originals are also removed for everyone you share with",
-  "会議から30日以上経った録音を自動削除する": "Automatically delete recordings 30 days after the meeting",
-  "合成前の録音と文字起こしの途中経過も含みます。削除すると録音から議事録を作り直せず、共有先からも消えます。議事録と文字起こし結果は残ります。": "Includes unmixed recordings and in-progress transcription work. Once deleted, minutes can no longer be regenerated from the recording, and the originals are removed for everyone you share with. Minutes and transcripts are kept."
+  "削除結果はファイル・フォルダごとに表示します。": "Deletion results are listed by file and folder.",
+  "議事録の素材": "Meeting materials",
+  "録音・文字起こし本文・途中経過が共有先からも消え、素材から議事録を作り直せなくなります。議事録は残ります。": "Recordings, transcripts and work in progress are also deleted from shared storage. Minutes are kept but cannot be regenerated from these materials.",
+  "会議から30日以上経った議事録の素材を自動削除する": "Automatically delete meeting materials 30 days after the meeting",
+  "合成前の録音とライブ文字起こしも含みます。録音・文字起こし本文・途中経過が共有先からも消え、素材から議事録を作り直せなくなります。議事録は残ります。": "Includes unmixed audio and live transcripts. Recordings, transcripts and work in progress are also deleted from shared storage. Minutes are kept but cannot be regenerated from these materials."
 }
