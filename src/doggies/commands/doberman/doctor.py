@@ -33,7 +33,8 @@ groom_excluded / groom_kept の reason で判別する。規則 5 は会話用�
 groom_excluded と chat_unreadable に出す。groom_applied の logs_listed は削除時に犬の全件を数えた回数。
 groom_logs_scanned の rule は 4 が端末内（直近 20 件を保護）、8 が案件内の旧ログ。ともに 30 日以上前が対象。
 実行中は run_active、状態を読めない場合は summary_unreadable で保護する。
-並行走査の単位は sessions（規則 1〜3 と古い録音の 7）、logs（4・8）、conversations（5）。
+並行走査の単位は sessions（1 合成前の録音・2 文字起こしの途中経過・3 録音。7 は欠番）、logs（4・8）、conversations（5）
+1〜3 を自動で残した理由は groom_kept の permission_required（設定 OFF）か too_recent（会議から30日未満、#567）。
 groom_scanned は単位ごとの件数と elapsed_ms を出す。失敗は groom_scan_failed の unit と例外の型（reason）、
 groom_planned の failed_units に出し、ほかの単位の候補は出す。一覧は保存せず、形に合わない id は path_not_allowed。
 旧版のみ groom_plan_save_failed と理由 plan_missing・plan_invalid・not_in_plan・plan_entry_mismatch がある。

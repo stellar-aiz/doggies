@@ -146,7 +146,7 @@ describe("ProjectSettingsDialog", () => {
     stubSettings("strategy")
     getProjectTypeMock.mockResolvedValue("strategy")
     render(<ProjectTypeProvider><Harness /></ProjectTypeProvider>)
-    const box = await screen.findByRole("checkbox", { name: /30日以上経った議事録のない録音/ })
+    const box = await screen.findByRole("checkbox", { name: /会議から30日以上経った録音と文字起こしの途中経過/ })
     expect(box.getAttribute("aria-checked")).toBe("true")
     fireEvent.click(box)
     fireEvent.click(screen.getByText("保存"))

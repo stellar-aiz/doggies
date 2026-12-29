@@ -2,20 +2,20 @@
 
 ## 規則
 
-1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 同じ会議フォルダの ``audio.wav`` が WAV として読めて
-   フレーム数が 0 より大きい（合成の途中で落ちた ``audio.wav`` はヘッダのフレーム数が 0 のまま残る）
-2. ``sessions/{ts}/transcription/`` — 議事録ができている
-3. ``sessions/{ts}/audio.*`` — 議事録ができていて、会議の日時から 30 日以上経ち、``transcript.txt`` が空でない
+会議フォルダの規則 1〜3 は、対象の種類だけで決める（Issue #567）。議事録・文字起こし本文・合成の成否は問わず、
+完成した ``transcript.txt`` と議事録は対象にしない。手動ではいつでも選んで消せる。自動整備（``groom.automatic``）は
+案件の設定 ``doberman.auto_delete_recordings`` が ON（未設定を含む）で、会議の日時から 30 日以上経ったものだけを消す。
+
+1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 合成前の録音
+2. ``sessions/{ts}/transcription/`` — 文字起こしの途中経過のフォルダ
+3. ``sessions/{ts}/audio.*`` — 合成済み・取り込んだ録音
 4. 端末内の案件の ``{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
 5. 会話用フォルダ — そのプロジェクトに発言の履歴が残っている会話のうち、最後に使ってから 30 日以上経ったものの
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
    フォルダがありうる。候補はフォルダごと（``conversation_folders.project_forms``）
 6. 旧4目次 — 全員の移行・同期と旧版利用終了を確認し、原本・全員の目録と一致したもの（#397）
-7. ``sessions/{ts}/audio.*``・``onsite.wav``・``remote.wav`` — 会議の日時から 30 日以上経ち、規則 1・3 の候補に
-   ならないもの（議事録が無い、文字起こしが空、``audio.wav`` が無いか不完全。Issue #532）。外から取り込んだ音声も
-   区別しない。議事録を作り直せなくなることがあるので、規則 3 に混ぜず、失うものを分けて示す。1 つの録音は 1 つの
-   規則にだけ出す。適用で調べ直すのは日数だけで、調べた後に議事録ができていても消す
+7. 欠番（議事録の無い古い録音の規則。Issue #567 で規則 1〜3 に統合した。``r7:`` の id は ``path_not_allowed``）
 8. 案件内の旧ログは 30 日以上経った実行を、直近の件数によらず連番ごと消す。
 """
 
@@ -39,7 +39,6 @@ _AUDIO = r"audio\.[A-Za-z0-9]{1,10}"
 MIN_AGE = timedelta(days=30)
 LOCAL_LOG = 4
 CONVERSATION = 5
-OLD_RECORDING = 7
 LEGACY_LOG = 8
 
 
@@ -52,36 +51,38 @@ class Rule:
     text: str
     loses: str
     # 消してよいパスの形。適用は id から組み立てたパスがこの形に合うときしか消さない（唯一の関門）。
-    # 規則 7 の形は規則 1・3 と重なるので、規則はパスからではなく id から決める。id の形が違う規則 5・6 は持たない。
+    # id の形が違う規則 5・6 は持たない。
     shape: re.Pattern[str] | None = None
     directory: bool = False
-    auto_policy: Literal["manual", "automatic", "recording_permission"] = "manual"
+    # 自動整備で消すか。manual は消さない、automatic は候補を消す、recording_retention は案件の設定が ON（未設定を
+    # 含む）で会議の日時から 30 日以上経ったものだけ消す（Issue #567）。
+    auto_policy: Literal["manual", "automatic", "recording_retention"] = "manual"
 
 
 RULES: dict[int, Rule] = {
     1: Rule(
-        auto_policy="automatic",
+        auto_policy="recording_retention",
         unit="sessions",
-        reason="mixed_audio_present",
-        text="合成済みの録音（audio.wav）があります",
-        loses="なし",
+        reason="split_recording",
+        text="合成前の録音です（onsite.wav・remote.wav）",
+        loses="合成のやり直し（合成済みの録音が無ければ、この会議の録音そのもの。共有先からも原本が消えます）",
         shape=re.compile(rf"{_SESSION}/({_TRACKS})\Z"),
     ),
     2: Rule(
-        auto_policy="automatic",
+        auto_policy="recording_retention",
         unit="sessions",
-        reason="minutes_done",
-        text="議事録ができています",
-        loses="文字起こしをやり直すとき、最初からになります",
+        reason="transcription_work",
+        text="文字起こしの途中経過のフォルダです",
+        loses="文字起こしの再開・やり直し（やり直すときは最初からになります）",
         shape=re.compile(rf"{_SESSION}/(transcription)\Z"),
         directory=True,
     ),
     3: Rule(
-        auto_policy="automatic",
+        auto_policy="recording_retention",
         unit="sessions",
-        reason="minutes_done_over_30_days",
-        text="議事録ができて30日以上経っています",
-        loses="録音からの議事録の作り直し（文字起こしからの作り直しは残ります）",
+        reason="recording",
+        text="会議の録音です（合成済み・取り込んだ録音）",
+        loses="この会議の録音（録音から議事録を作り直せなくなります。共有先からも原本が消えます）",
         shape=re.compile(rf"{_SESSION}/({_AUDIO})\Z"),
     ),
     LOCAL_LOG: Rule(
@@ -107,14 +108,6 @@ RULES: dict[int, Rule] = {
         reason=retired_pages.REASON,
         text="旧目次と目録が一致（削除にも --confirm-migrated が必要）",
         loses="同期先全員の旧目次。タグ・個人の目録は残ります",
-    ),
-    OLD_RECORDING: Rule(
-        auto_policy="recording_permission",
-        unit="sessions",
-        reason="recording_over_30_days",
-        text="30日以上前の録音です（議事録が無い、文字起こしが空、または合成済みの録音がそろっていません）",
-        loses="この会議の録音（文字起こしも無ければ、議事録を作れなくなります）",
-        shape=re.compile(rf"{_SESSION}/({_TRACKS}|{_AUDIO})\Z"),
     ),
     LEGACY_LOG: Rule(
         auto_policy="automatic",

@@ -1,6 +1,8 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
-``doggies doberman groom`` の規則 1〜4・7・8 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+``doggies doberman groom`` の規則 1〜5・8 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+会議フォルダの規則 1〜3 は議事録・日数によらず手動の候補になるので、30 日未満と以上の録音・文字起こしの途中経過を
+両方置く（Issue #567）。
 日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
 LLM は使わない。
 
@@ -165,11 +167,12 @@ def seed(home: Path) -> Path:
     project = _fresh(home, PROJECT)
     a, b, e = _ts(now, 40), _ts(now, 41), _ts(now, 5)
     _session(project, a, minutes=True, audio_seconds=60, transcription=True)  # 規則 2・3（録音は約 1.9 MB）
-    folder_b = _session(project, b, minutes=True, audio_seconds=10, transcription=True)  # AC-5 で議事録を消す
-    folder_e = _session(project, e, minutes=False, audio_seconds=2, transcription=False)  # 規則 1
+    _session(project, b, minutes=True, audio_seconds=10, transcription=True)
+    # 30 日未満の会議（Issue #567: 手動ではいつでも選べる。自動整備は 30 日経つまで残す）
+    folder_e = _session(project, e, minutes=False, audio_seconds=2, transcription=True)
     _wav(folder_e / "onsite.wav", 5)
     _wav(folder_e / "remote.wav", 5)
-    # 規則 7: 議事録の無い会議、文字起こしも無い会議、合成前の録音だけの会議（Issue #532）
+    # 議事録の無い会議、文字起こしも無い会議、合成前の録音だけの会議（どれも規則 1・3 で、議事録の有無を問わない）
     c, d, f = _ts(now, 42), _ts(now, 43), _ts(now, 44)
     _session(project, c, minutes=False, audio_seconds=20, transcription=False)
     (_session(project, d, minutes=False, audio_seconds=15, transcription=False) / "transcript.txt").unlink()
@@ -186,7 +189,8 @@ def seed(home: Path) -> Path:
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
     empty = _fresh(home, EMPTY)
-    _session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False)
+    # 録音の無い会議（完成した transcript.txt は対象外なので候補にならない）
+    (_session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False) / "audio.wav").unlink()
     _runs(project_logs(empty, home=home), (now - timedelta(days=day) for day in range(1, 4)))
 
     bulk = _fresh(home, BULK)
@@ -204,7 +208,10 @@ def seed(home: Path) -> Path:
             data["projects"].append({"path": str(path), "name": label})
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    minutes_b = json.loads((folder_b / ".post-meeting-result.json").read_text(encoding="utf-8"))["minutes_rel"]
+    recent = sorted(
+        f"r{rule}:{e}:{name}"
+        for rule, name in ((1, "onsite.wav"), (1, "remote.wav"), (2, "transcription"), (3, "audio.wav"))
+    )
     payload = {
         "project": str(project),
         "local_logs": str(project_logs(project, home=home)),
@@ -215,16 +222,15 @@ def seed(home: Path) -> Path:
         "bulk_protected_runs": bulk_runs[:20],
         "expected_candidates": sorted(
             [
-                f"r1:{e}:onsite.wav",
-                f"r1:{e}:remote.wav",
+                *recent,
                 f"r2:{a}:transcription",
                 f"r2:{b}:transcription",
                 f"r3:{a}:audio.wav",
                 f"r3:{b}:audio.wav",
-                f"r7:{c}:audio.wav",
-                f"r7:{d}:audio.wav",
-                f"r7:{f}:onsite.wav",
-                f"r7:{f}:remote.wav",
+                f"r3:{c}:audio.wav",
+                f"r3:{d}:audio.wav",
+                f"r1:{f}:onsite.wav",
+                f"r1:{f}:remote.wav",
                 f"r8:husky:{old}",
                 *(f"r4:husky:{name}" for name in runs[20:]),
                 *(ident for name, ident in conversations.items() if name != "husky_29_days"),
@@ -233,7 +239,8 @@ def seed(home: Path) -> Path:
         # 規則 5 は desktop を TEMP・TMP をここへ向けて起動したときだけ候補に出る（実 %TEMP% には作らない）。
         "conversation_temp": str(conversation_temp),
         "conversations": conversations,
-        "break_condition": {"candidate": f"r3:{b}:audio.wav", "delete_minutes": minutes_b},
+        # 30 日未満の会議の録音と文字起こしの途中経過（手動では選べる。Issue #567 AC-4）
+        "recent_candidates": recent,
     }
     target = home / "free-up.json"
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
