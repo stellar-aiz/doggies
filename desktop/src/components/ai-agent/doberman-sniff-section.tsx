@@ -237,7 +237,7 @@ function maintenanceReasonText({ reason, keyword, reserved_folder_name }: Doberm
       : uiT("本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません")
     case "duplicate_folder": return uiT("大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります")
     case "ambiguous_name": return uiT("大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください")
-    case "duplicate_location": return uiT("同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください")
+
     case "unsafe_entry": return uiT("リンク・フォルダなど、普通のファイルではありません")
     default: return documentReasonText(reason, keyword)
   }

@@ -225,7 +225,7 @@ def test_doctor_knows_every_sniff_target():
 
     assert tuple(sniff._TARGETS) == doctor._SNIFF_TARGETS
     for target in sniff._TARGETS:
-        assert {f"{target}_sniffed", f"{target}_sniff_failed"} <= doctor._SNIFF_MARKERS & set(doctor._VOCABULARY)
+        assert {f"{target}_sniffed", f"{target}_sniff_failed"} <= set(doctor._VOCABULARY)
 
 
 _INDEX = Path(".doggies/index")

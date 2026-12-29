@@ -344,8 +344,8 @@ def test_superseded_conversation_becomes_an_ordinary_one_when_the_draft_ends(tmp
     assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") is None
 
 
-def test_ledger_with_turns_in_the_proposal_keeps_its_meaning(tmp_path: Path):
-    """会話ごとの記録に分ける前の台帳（``turns`` が提案の側）でも、制限・返事待ち・返事の数え方は変わらない。"""
+def test_ledger_with_turns_in_the_proposal_is_refused(tmp_path: Path):
+    """ターン数のない現行の会話として扱うと、利用者の返事前に書けてしまう。"""
     _context(tmp_path, 6000)
     key = _assigned(context_proposals.plan(tmp_path))
     context_proposals.tidy_turn(tmp_path, key)
@@ -355,12 +355,12 @@ def test_ledger_with_turns_in_the_proposal_keeps_its_meaning(tmp_path: Path):
     state["arrivals"]["tidy"]["turns"] = state.pop("tidy_chats")[key]
     ledger.write_text(json.dumps(state), encoding="utf-8")
 
-    assert context_proposals.restriction(tmp_path, key) == "tidy"
-    assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") == key
-    assert context_proposals.tidy_turn(tmp_path, key) == "answer"
-    assert context_proposals.restriction(tmp_path, key) is None
-    state = json.loads(ledger.read_text(encoding="utf-8"))
-    assert state["tidy_chats"] == {key: 2} and "turns" not in state["arrivals"]["tidy"]
+    before = ledger.read_bytes()
+    with pytest.raises(context_proposals.InvalidLedger, match="invalid_tidy"):
+        context_proposals.restriction(tmp_path, key)
+    with pytest.raises(context_proposals.InvalidLedger, match="invalid_tidy"):
+        context_proposals.tidy_turn(tmp_path, key)
+    assert ledger.read_bytes() == before
 
 
 def test_forgotten_chat_leaves_no_record(tmp_path: Path):

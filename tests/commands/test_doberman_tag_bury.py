@@ -93,8 +93,10 @@ def _build(root: Path, *, layout: bool = False) -> Path:
     (root / _DATA / "営業_売上.csv").write_text("月,売上\n1,100\n", encoding="utf-8")
     (root / _DATA / "効率化_工数.txt").write_text("工数の記録\n", encoding="utf-8")
     if layout:
-        for folder in (_MINUTES, _DATA):
-            (root / folder / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+        for target in ("minutes", "data"):
+            config = root / ".doggies/maintenance" / target / "MAINTENANCE.md"
+            config.parent.mkdir(parents=True)
+            config.write_text(_LAYOUT, encoding="utf-8")
     return root
 
 
@@ -471,8 +473,9 @@ def test_a_project_definition_is_not_read(tmp_path, monkeypatch, verb, target):
 @pytest.mark.parametrize("target", ["minutes", "data"])
 def test_rejected_layout_writes_nothing_and_fails(tmp_path, monkeypatch, verb, target):
     project = _build(tmp_path)
-    folder = _MINUTES if target == "minutes" else _DATA
-    (project / folder / "MAINTENANCE.md").write_text("---\nfolders: [\n---\n", encoding="utf-8")
+    config = project / ".doggies/maintenance" / target / "MAINTENANCE.md"
+    config.parent.mkdir(parents=True)
+    config.write_text("---\nfolders: [\n---\n", encoding="utf-8")
     before = _files(project)
     code, envelope = _run(project, verb, target, monkeypatch, fake := _Fake())
     assert code == 1 and fake.specs == [] and _files(project) == before

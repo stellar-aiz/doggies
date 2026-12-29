@@ -82,13 +82,15 @@ def _objects(db: sql.Connection) -> dict[str, str]:
     """管理表のすり替え、トリガー、仮想表を含む版を受け入れない。"""
     managed = {}
     result = {}
+    tracking = False
     for kind, name, table, ddl in db.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"):
         if name == "_objects" and ddl == _OBJECTS:
             continue
         if name == "_writer" and ddl == _WRITER:
             continue
         if name == "_tracking" and ddl == _TRACKING:
-            continue  # 旧版にはなく、初回の更新時に追加する。
+            tracking = True
+            continue
         if name in _SCHEMA:
             managed[name] = ddl
         elif kind == "index" and (ddl is None or not table.startswith("_")):
@@ -99,7 +101,7 @@ def _objects(db: sql.Connection) -> dict[str, str]:
             result[name] = ddl
         else:
             raise Refused("invalid_schema")
-    if managed != _SCHEMA:
+    if managed != _SCHEMA or (not tracking and db.execute("SELECT 1 FROM _catalog LIMIT 1").fetchone()):
         raise Refused("invalid_schema")
     return result
 
@@ -110,8 +112,8 @@ def _validate(db: sql.Connection, owner: str, names: dict[str, str], *, check: b
         raise Refused("owner_or_format_mismatch")
     if set(names) != {row[0] for row in db.execute("SELECT name FROM _catalog")}:
         raise Refused("catalog_mismatch")
+    _writer(db)
     if check:
-        _writer(db)
         if db.execute("SELECT name FROM _catalog EXCEPT SELECT name FROM _dependencies").fetchone():
             raise Refused("catalog_mismatch")
         if (
@@ -359,15 +361,18 @@ def read(image: bytes | None, owner: str, operation: str, argument: str | None =
 
 
 def tracking(image: bytes, owner: str) -> dict[str, dict]:
-    """公開版と一緒に確定した反映状況。未対応の旧版にも表の更新日時はある。"""
-    with _connection(image, owner, check=False) as (db, _, _schema):
-        states = {}
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
-            states = {name: json.loads(data) for name, data in db.execute("SELECT * FROM _tracking")}
-        return {
-            name: dict(states.get(name, {}), updated_at=when)
-            for name, when in db.execute("SELECT name, updated_at FROM _catalog")
-        }
+    """公開版と一緒に確定した反映状況。用途別表が無い索引には反映状況も無い。"""
+    with _connection(image, owner, check=False) as (db, _, schema):
+        if not schema:
+            return {}
+        tracking = {}
+        for name, state, when in db.execute(
+            "SELECT c.name, t.state, c.updated_at FROM _catalog c LEFT JOIN _tracking t ON c.name=t.name"
+        ):
+            if not isinstance(state, str):
+                raise Refused("invalid_schema")
+            tracking[name] = dict(json.loads(state), updated_at=when)
+        return tracking
 
 
 def source_versions(image: bytes | None, owner: str, table: str, version: str) -> dict[str, tuple[str, str | None]]:
@@ -476,9 +481,9 @@ def _finish(db: sql.Connection, owner: str, now: str, maintenance: str | None) -
     return result
 
 
-def _writer(db: sql.Connection) -> str | None:
+def _writer(db: sql.Connection) -> str:
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_writer'").fetchone():
-        return None
+        raise Refused("invalid_writer")
     rows = db.execute("SELECT device FROM _writer").fetchmany(2)
     if len(rows) != 1 or not isinstance(rows[0][0], str) or not re.fullmatch("[0-9a-f]{32}", rows[0][0]):
         raise Refused("invalid_writer")
@@ -497,14 +502,12 @@ def _previous_maintenance(db: sql.Connection) -> str | None:
 
 
 def _claim_writer(db: sql.Connection, device: str) -> None:
-    if _writer(db) is None:
-        db.execute(_WRITER)
     db.execute("DELETE FROM _writer")
     db.execute("INSERT INTO _writer VALUES (?)", (device,))
 
 
 def object_state(image: bytes | None, owner: str) -> tuple[str, bool]:
-    """未作成・用途別表だけの旧版・整備済み（0件を含む）を区別する。"""
+    """未作成・用途別表だけの索引・目録が整備済み（0件を含む）を区別する。"""
     if image is None:
         return "missing", False
     with _connection(image, owner, check=False) as (db, version, _):
@@ -553,7 +556,7 @@ def object_reader(
 
 
 def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:
-    """実際に重複した ID だけを主キーで照合する。旧版は履歴なし。"""
+    """実際に重複した ID だけを主キーで照合する。用途別表だけの索引には目録の履歴が無い。"""
     with _connection(image, owner, check=True) as (db, _, _schema):
         if not _has_objects(db):
             return None
@@ -623,7 +626,8 @@ def prepare_claim(before: bytes | None, owner: str, expected: str, device: str) 
 
 def _ensure_writer(db: sql.Connection, before: bytes | None, device: str) -> None:
     if before is None:
-        _claim_writer(db, device)
+        db.execute(_WRITER)
+        db.execute("INSERT INTO _writer VALUES (?)", (device,))
     elif _writer(db) != device:
         raise Refused("writer_conflict")
 

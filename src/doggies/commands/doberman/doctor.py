@@ -4,9 +4,9 @@
 summary_status_running と summary_missing は interrupted 扱い。last_event で停止位置を示す（#3257）。
 ``patrol``・``tag``・``bury`` は各 ``*_started`` に対象を残す。段のイベントは共通（#3399）。
 直置きのデータは ``layout`` が ``folder`` の移動と見送り理由を出す（#3501）。
-個人索引の writer_conflict は旧版または端末の不一致。更新を停止し、旧端末と公開版を確認して index claim で引き継ぐ。
+個人索引の writer_conflict は書き手の端末の不一致。更新を停止し、旧端末と公開版を確認して index claim で引き継ぐ。
 個人索引は ``index_finished`` に結果と理由を出す。入力上限は ``input_limit``、AI 上限は ``ai_limit``。
-invalid_proposal は提案不備、sql_denied は許可外。legacy_guide は旧形式で参照のみ。correction_conflict は訂正を確認。
+invalid_proposal は提案不備、sql_denied は許可外。invalid_guide は手順書の形式不備。correction_conflict は訂正を確認。
 巡回時は manual が範囲未設定、unchanged が差分なし、published が公開済み。
 index_candidates は候補ごとの判定・除外理由・会話数を示す。waiting は回答待ち、partial は照合先の一部が未確認。
 refused は旧版を維持。unconfirmed_source は移動・未同期・削除または観測不足で原本を要確認。
@@ -28,7 +28,7 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（groom）は候補の id、理由と合計サイズを出す。規則 6（旧目次）・8（案件内の旧ログ）は #572 で欠番で
-走査も削除もせず、id は path_not_allowed。過去の rule 6・8・retired_index・kept_recent・kept_newest 等は旧版の記録。
+走査も削除もせず、id は path_not_allowed。規則 7 も欠番。
 規則 5 は会話用フォルダの dog、conversation、last_used、path を出す。発言のある会話のうち、30 日未満・
 フォルダなしは groom_conversations_scanned の件数、読めない会話は groom_excluded と chat_unreadable に出す。
 logs_listed は削除時に犬の全件を数えた回数。実行ログの保護は run_active・summary_unreadable・run_state_unknown
@@ -37,7 +37,6 @@ logs_listed は削除時に犬の全件を数えた回数。実行ログの保�
 1〜3 を自動で残した理由は groom_kept の permission_required（設定 OFF）か too_recent（会議から30日未満、#567）。
 groom_scanned は単位ごとの件数と elapsed_ms を出す。失敗は groom_scan_failed の unit と例外の型（reason）、
 groom_planned の failed_units に出し、ほかの単位の候補は出す。一覧は保存せず、形に合わない id は path_not_allowed。
-旧版のみ groom_plan_save_failed と理由 plan_missing・plan_invalid・not_in_plan・plan_entry_mismatch がある。
 作業の月・年フォルダへの移動（``patrol --target work``、#3308）は、議事録の移動と同じ形で、動かした・動かさなかった
 作業の元と先（project からの相対パス）と理由、移動先の年月を出す。理由 ``routine_definitions`` は、
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
@@ -58,16 +57,13 @@ object_find は取得種別・件数・理由を記録する。切れた参照�
 ``{対象}_sniff_failed`` の理由の名前を出す。整備では直らない物（Issue #94）は総数 ``mismatched``・
 ``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
 ``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む）。
-対象別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
 しまう予定は ``*_bury_planned`` で出る。Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
 1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
 待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393）は、対象ごとに読んだ結果（``maintenance_loaded`` の ``outcome`` が
-``absent`` なら日付の整理、``loaded`` なら ``MAINTENANCE.md`` の整理）・見つけた場所（``file``。#3613 の
-``.doggies/maintenance/{target}/`` か対象フォルダの直下）・整理の方式（``organize``。``month`` でフォルダが無ければ
-日付の整理）・フォルダの名前・ハッシュ、拒否の理由と場所を出す。新旧 2 か所の両方にあれば理由
-``duplicate_location`` で、``file`` が新しい置き場、``location`` が対象フォルダの直下のものである。
+``absent`` なら既定の整理、``loaded`` なら現行設定に沿った整理）・設定の場所・整理の方式・フォルダの名前・
+ハッシュ、拒否の理由と場所を出す。設定は ``.doggies/maintenance/{target}/MAINTENANCE.md`` に置く。
 会話で合意した整理ルールの保存は ``maintenance_rule_saved`` に対象・結果・プロジェクトからの相対パス、拒否は
 ``maintenance_rule_rejected`` に対象・理由・場所が出る。
 MAINTENANCE.md のフォルダへしまう bury（利用者向けの言葉は「振り分け」）は、日付の移動と同じイベントに
@@ -88,22 +84,6 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``core/doctor/common.md``）は、パス（``path``）・例外の型（``error``）・``errno``・``winerror`` を出す。同じ実行で
 ``link``・``linked_entry`` として外した物の原因がこれ。
 
-- 実行の種類（``_LEGACY_RUN_KINDS``）: ``list-turns``・``delete-conversation``・``free-up``・``status`` を
-  ``list-chats``・``delete-chat``・``groom``・``sniff`` として出す
-- 実行フォルダ ``{時刻}-sniff`` は版で 2 通りある。#3403 より前の版では整備（今の ``patrol``）、この後の版では
-  調べるだけの ``sniff``。名前では区別できないので中身で見分ける（``_sniff_kind``）。改名前の整備は必ず
-  ``sniff_started`` を残し、今の ``sniff`` は決して残さないので、あれば ``patrol``。今の ``sniff`` だけが残す
-  ``minutes_status``・``{対象}_sniffed``・``{対象}_sniff_failed`` があれば ``sniff``。どちらも無い・events が無い・
-  読めないときは ``patrol`` に倒す（整備の実行を診断から落とさないため）。
-  見分けた根拠を ``run_kind_evidence``（``sniff_started``・``sniff_events``・``no_sniff_marker``・
-  ``events_missing``・``events_unreadable``）に残す
-- イベント（``_LEGACY_EVENTS``、完全一致）: ``free_up_*``・``sniff_started`` を
-  ``groom_*``・``patrol_started`` に読み替えて語彙と突き合わせる（元と先のパスの
-  扱い ``_RELATIVE_PATHS`` も新名の行が効く）。``status`` の件数のイベント ``sniff_status``・``sniff_status_failed``
-  は、payload の ``target`` で ``{対象}_sniffed``・``{対象}_sniff_failed`` に読み替える。``target`` が対象の名前で
-  ない古い行は、旧名のまま読む（語彙に旧名の行を残す）
-- summary の失敗理由（``failed_reasons``）にも同じ表を当てる（理由にだけ出る ``free_up_not_deleted`` を足した
-  ``_LEGACY_REASONS``）。イベントから数えた失敗と同じ 1 件が 2 つの名前で並ばない。表に無い名前は書かれたまま出す
 自動整備（``patrol --auto``・``--due``・``--stopped``）は、実行の種類 ``patrol-all``（host と子）・``patrol-due``
 （時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件と、直近の 1 件）・
 ``patrol-stop``（利用者の停止の記録）として読む。``trigger`` で手動と自動を分ける（#226）。対象ごと・まとまりごとの
@@ -180,41 +160,8 @@ from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
 from doggies.services.runlog_reader import project_runs, read_run_file
 
-# 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
-# 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
-# 例外: #3461 の改名より前の run（``{時刻}-session`` など）は読み替えず、診断から外す（受け入れ済み）。
-_LEGACY_RUN_KINDS: dict[str, str] = {
-    "list-turns": "list-chats",
-    "delete-conversation": "delete-chat",
-    "free-up": "groom",
-    "status": "sniff",
-}
-# ``{時刻}-sniff`` は、改名前の整備（今の ``patrol``）か今の ``sniff`` かを中身で見分ける（``_sniff_kind``）。
-# 改名前の版が作った RunLog のイベント名 → 今の名前（#3399）。``_inspect_events`` の入口で 1 回だけ読み替える。
-_LEGACY_EVENTS: dict[str, str] = {
-    "free_up_candidate": "groom_candidate",
-    "free_up_excluded": "groom_excluded",
-    "free_up_logs_scanned": "groom_logs_scanned",
-    "free_up_conversations_scanned": "groom_conversations_scanned",
-    "free_up_planned": "groom_planned",
-    "free_up_deleted": "groom_deleted",
-    "free_up_kept": "groom_kept",
-    "free_up_delete_failed": "groom_delete_failed",
-    "free_up_applied": "groom_applied",
-    "free_up_refused": "groom_refused",
-    # 改名前の整備の始まり。今の ``sniff`` はこの名前を決して出さない（``_sniff_kind`` の手がかり）。
-    "sniff_started": "patrol_started",
-}
-# 改名前の版の summary の失敗理由（``failed_reasons``）→ 今の名前。イベントの表に、理由にだけ出る名前を足したもの。
-_LEGACY_REASONS: dict[str, str] = _LEGACY_EVENTS | {"free_up_not_deleted": "groom_not_deleted"}
-#: ``sniff`` が調べる対象（``sniff._TARGETS``。sniff は LLM の部品まで読み込むので import しない）。
+#: ``sniff`` が調べる対象（``sniff._TARGETS``）。
 _SNIFF_TARGETS = ("minutes", "work", "data")
-# 改名前の ``status`` の件数のイベント → 今の名前の末尾。payload の ``target`` を前に付ける（``_current_event``）。
-_LEGACY_SNIFF_EVENTS = {"sniff_status": "_sniffed", "sniff_status_failed": "_sniff_failed"}
-# 今の ``sniff`` だけが残すイベント（``_sniff_kind`` の手がかり）。
-_SNIFF_MARKERS = frozenset(
-    {"minutes_status", *(f"{target}_{name}" for target in _SNIFF_TARGETS for name in ("sniffed", "sniff_failed"))}
-)
 _RUN_KINDS = (
     "chat",
     "chat-interactive",
@@ -234,13 +181,11 @@ _RUN_KINDS = (
     "patrol-index",
     "object-list",
     "patrol-due",
-    "context-proposal-check",
-    "context-proposal-dismiss",
     "patrol-stop",
     "index",
     "maintenance-init",
 )
-_RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
+_RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join(_RUN_KINDS) + r")(?:-(\d+))?\Z")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
 # 例外 message は ``snake_case`` の理由名のときだけ写す（``SystemExit(1)`` の "1" や本文を除く）。
 _REASON = re.compile(r"[a-z]+(?:_[a-z]+)+\Z")
@@ -311,7 +256,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         False,
     ),
     "groom_excluded": (("id", "reason", "session", "dog", "run", "conversation"), ("rule",), ("path",), False),
-    "groom_logs_scanned": (("dog",), ("rule", "runs", "kept_newest", "kept_recent", "candidates"), (), False),
+    "groom_logs_scanned": (("dog",), ("rule", "runs", "candidates"), (), False),
     "groom_conversations_scanned": (
         ("dog",),
         ("conversations", "kept_recent", "no_folder", "candidates"),
@@ -332,10 +277,8 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         ("path", "entry"),
         True,
     ),
-    "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes", "logs_listed"), (), False),
+    "groom_applied": ((), ("deleted", "kept", "failed", "freed_bytes", "logs_listed"), (), False),
     "groom_refused": (("reason", "failure_stage"), ("selected_count", "argv_chars", "errno", "winerror"), (), True),
-    # 以前の版だけが出す（plan.json を保存できなかった、#3455。Issue #350 で廃止。groom_applied の not_deleted も）。
-    "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
 }
 
 
@@ -475,28 +418,23 @@ _VOCABULARY["work_bury_completed"] = (
 )
 _VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
 # sniff が数える対象ごとの未整備の件数（#3208、#3399）。数えられなかった対象は理由の名前だけを写す。
-# 旧名 sniff_status・sniff_status_failed と、Issue #94 より前の sniff だけが出した件数は、古い行を読むためだけに残す。
-_LEGACY_SNIFF_COUNTS = ("unsupported", "broken", "empty", "invalid", "unexamined", "gone", "fields_missing")
 _TAG_COUNTS = ("incomplete", "absent", "complete", "tagged", "mismatched", "unreadable")
 _SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] = (
-    ("target", "index", "pages_error"),
+    ("target", "index"),
     (
         *_TAG_COUNTS,
         "movable",
-        *_LEGACY_SNIFF_COUNTS,
         "duplicates_total",
         "broken_links_total",
         "elapsed_ms",
     ),
-    ("pages_refused",),
+    (),
     False,
 )
-for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_status"):
-    _VOCABULARY[_event] = _SNIFF_COUNTED
-_VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
-_VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
-for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
-    _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
+for _target in _SNIFF_TARGETS:
+    _VOCABULARY[f"{_target}_sniffed"] = _SNIFF_COUNTED
+for _target in _SNIFF_TARGETS:
+    _VOCABULARY[f"{_target}_sniff_failed"] = (("target", "reason"), ("elapsed_ms",), (), True)
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
 _VOCABULARY["work_scan_truncated"] = ((), ("listed",), ("file",), False)
 _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
@@ -521,7 +459,7 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 # - {頭}_tag_id_reissued: 前回の目録と同じ場所を元とし、複製先に新しい ID を付け直した（old_id → new_id）
 # - {頭}_tag_id_duplicate: 元を決められない重複。付け直しと公開は保留する
 # - {対象}_index_link_broken: previous_work・routine の参照先がない
-# - {対象}_index_written: listed・not_listed・duplicates・broken_links は点検件数。bytes は旧版だけ
+# - {対象}_index_written: listed・not_listed・duplicates・broken_links は点検件数。
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
 for _prefix in ("minutes", "work", "data_folders", "routine"):
@@ -559,10 +497,6 @@ for _target in ("minutes", "work", "data", "routine"):
             "reissued",
             "duplicates",
             "broken_links",
-            "pages",
-            "bytes",
-            "errno",
-            "winerror",
         ),
         (),
         False,
@@ -570,19 +504,11 @@ for _target in ("minutes", "work", "data", "routine"):
 _VOCABULARY["data_folders_state_written"] = (("id",), ("files",), ("file",), False)
 _VOCABULARY["data_folders_state_removed"] = (("id",), (), (), False)
 _VOCABULARY["data_folders_state_failed"] = (("action", "id", "reason"), (), (), False)
-# 案件の整備定義（#3207）。Issue #90 で読まなくなった。それより前の run を読むためだけに残す。
-_VOCABULARY["definition_loaded"] = (
-    ("target", "outcome", "sha256", "fields"),
-    ("field_count", "criteria_bytes", "bytes"),
-    (),
-    False,
-)
-_VOCABULARY["definition_rejected"] = (("target", "reason", "keyword", "location", "sha256"), ("bytes",), (), True)
 # 案件のフォルダ構成 MAINTENANCE.md（#3393、#3613）。語彙の意味は上の docstring。フォルダの名前（folders）と
 # 見つけたファイル（file）は名前だけ写す。説明・基準は RunLog に無い。
 # 会話で合意した整理ルールの保存・拒否。保存先は相対パスで残す（_RELATIVE_PATHS）。
 _VOCABULARY["maintenance_rule_saved"] = (("target", "outcome"), (), (), False)
-_VOCABULARY["maintenance_rule_rejected"] = (("target", "reason", "location"), (), (), True)
+_VOCABULARY["maintenance_rule_rejected"] = (("target", "reason"), (), (), True)
 _VOCABULARY["maintenance_loaded"] = (
     ("target", "outcome", "organize", "sha256"),
     ("folder_count", "criteria_bytes", "bytes"),
@@ -689,8 +615,7 @@ _DATA_FILE = ("file",)
 #: 名前だけでは場所が分からないので、相対パスのまま写すフィールド（#3211）。event → (起点, フィールド)。
 #: RunLog の値は起点からの相対で、doctor は起点を前に付けて project からの相対パスにする（#3257）。
 _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
-    **{f"{target}_sniffed": ("", ("pages",)) for target in _SNIFF_TARGETS},
-    "target_index_listed": ("", ("pages",)),
+    "context_ledger_invalid": ("", ("path",)),
     **{
         f"{prefix}_{event}": (base, ("file", "files"))
         for prefix, base in (("minutes", _MINUTES), ("work", _WORK), ("data_folders", ""), ("routine", _ROUTINE))
@@ -799,8 +724,7 @@ def _inspect_summary(run: Path, project: Path) -> dict:
         reasons = summary.get("failed_reasons")
         if isinstance(reasons, list):
             names = [_name(item.get("reason")) for item in reasons if isinstance(item, dict)]
-            # イベントと同じ表で今の名前にする（同じ 1 件が旧名と新名で 2 つ並ばないように、#3399）。
-            report["failed_reasons"] = [_LEGACY_REASONS.get(name, name) for name in names if name]
+            report["failed_reasons"] = [name for name in names if name]
     elif status == "running":
         report |= {"result": "interrupted", "evidence": "summary_status_running"}
     else:
@@ -893,20 +817,12 @@ def _tool_not_found(payload: dict) -> dict | None:
     return _vocabulary_entry("tool_not_found", {"turn_key": payload.get("turn_key"), "tool": found.group(1)})
 
 
-def _current_event(event: str, payload: dict) -> str:
-    """改名前のイベント名を今の名前にする。``sniff_status*`` は payload の ``target`` で対象ごとの名前へ。"""
-    if event in _LEGACY_SNIFF_EVENTS and (target := payload.get("target")) in _SNIFF_TARGETS:
-        return f"{target}{_LEGACY_SNIFF_EVENTS[event]}"
-    return _LEGACY_EVENTS.get(event, event)
-
-
 def _inspect_events(records: list[dict]) -> dict:
     report: dict = {}
     events = []
     memory = []
     for record in records:
         event, payload = record.get("event"), record.get("payload", {})
-        event = _current_event(event, payload) if isinstance(event, str) else event
         if event in ("key_context_changed", "memory_changed"):
             # true=変わった / false=変わらない / null=判定不能。基本文脈と共有メモリは別々（#2583）。
             changed = payload.get("changed")
@@ -915,7 +831,7 @@ def _inspect_events(records: list[dict]) -> dict:
             memory.append(_memory_operation(payload))
         elif event == "tool_result" and (entry := _tool_not_found(payload)) is not None:
             events.append(entry)
-        elif event in _VOCABULARY:
+        elif isinstance(event, str) and event in _VOCABULARY:
             events.append(_vocabulary_entry(event, payload))
     if events:
         report["events"] = events
@@ -977,29 +893,12 @@ def _load_events(project: Path, run: Path) -> tuple[list[dict] | None, str | Non
         return None, _log_error(exc)
 
 
-def _sniff_kind(entries: list[dict] | None, error: str | None) -> tuple[str, str]:
-    """``{時刻}-sniff`` の実行の種類と根拠。改名前の整備なら ``patrol``、今の調べるだけなら ``sniff``（#3399）。
-
-    見分けられなければ ``patrol`` に倒す（整備の実行を診断から落とさないため）。
-    """
-    if entries is None:
-        return "patrol", "events_unreadable" if error else "events_missing"
-    names = {entry.get("event") for entry in entries}
-    if "sniff_started" in names:
-        return "patrol", "sniff_started"
-    if names & _SNIFF_MARKERS:
-        return "sniff", "sniff_events"
-    return "patrol", "no_sniff_marker"
-
-
 def inspect_run(project: Path, run: Path) -> dict:
     """1 run の結果・失敗理由・文脈の変更・メモリ操作を、本文を読まずに返す。"""
     match = _RUN.fullmatch(run.name)
     kind = match[2] if match else None
-    report: dict = {"run": run.name, "run_kind": _LEGACY_RUN_KINDS.get(kind, kind) if kind else None}
+    report: dict = {"run": run.name, "run_kind": kind}
     entries, events_error = _load_events(project, run)
-    if kind == "sniff":
-        report["run_kind"], report["run_kind_evidence"] = _sniff_kind(entries, events_error)
     try:
         report |= _inspect_summary(run, project)
         if events_error is not None:

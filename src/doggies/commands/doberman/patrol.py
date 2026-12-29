@@ -31,15 +31,18 @@ Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だ
 タグの Property は同梱の型の定義（``core/object_types.yaml``）だけで決まる。案件ごとの整備定義
 （``.doggies/doberman/definitions/``）は読まない（Issue #87・#90。置いてあっても無視する）。
 
-案件のフォルダ構成 ``MAINTENANCE.md``（#3393、``maintenance.py``）が ``Minutes/`` の直下にあれば、段の最初に読む。
+案件のフォルダ構成 ``MAINTENANCE.md``（#3393、``maintenance.py``）の設定を
+``.doggies/maintenance/minutes/`` から読む。
 拒否されたら何もせずに終了コード 1 で終える（日付の整理へ黙って切り替えない）。読めたら日付の
 移動をせず、「補完 → bury（``bury.py``: LLM の判断 → 機械の移動）→ 点検」の順に動く。**移動は host で 1 回だけ、
 の例外**: 振り分けの移動は判断の後に、判断をしたプロセスで行う。LLM を呼ぶ実行では confined の子の中で移す（判断が子の
 中で決まるため。host が子の後に移すと、子の ``--json`` に移動の結果を載せられない）。host は移動せず、``--bury-run`` も
 渡さない。移動に使う操作と関門（上書きしない・同期の途中は見送る・Shepherd の処理中は動かさない）は日付の移動と同じ。
-``data`` も同じく ``2_Data/MAINTENANCE.md`` を読み、直下のデータを振り分ける（``data_tags.patrol_data``）。
-``work`` は ``3_Work/MAINTENANCE.md`` を読み、作業フォルダごと振り分ける（#3574、``work_tags.patrol_work``）。段の順は
-日付の移動と同じ「移動 → 補完 → 点検」で、移動は議事録と同じく判断をしたプロセスで行う。
+``data`` も同じく ``.doggies/maintenance/data/MAINTENANCE.md`` を読み、
+直下のデータを振り分ける（``data_tags.patrol_data``）。
+``work`` は ``.doggies/maintenance/work/MAINTENANCE.md`` を読み、作業フォルダごと振り分ける
+（#3574、``work_tags.patrol_work``）。段の順は日付の移動と同じ「移動 → 補完 → 点検」。
+移動は議事録と同じく判断をしたプロセスで行う。
 ``MAINTENANCE.md`` が無い議事録は今までと同じに動き、``--json`` のキーも変わらない。
 
 目録はホストがタグの点検後に本人の SQLite にまとめて公開する。旧目次を生成・更新しない。

@@ -194,8 +194,8 @@ def _ago(**delta: float) -> str:
         ({"outcome": "done", "finished_at": _ago(days=7)}, "changed"),
         ({"outcome": "unfinished", "finished_at": _ago(hours=1)}, "resume"),
         ({"outcome": "running", "finished_at": None}, "resume"),
-        ({"outcome": "stopped_by_user", "stopped_at": _ago(hours=9, minutes=59)}, "stopped_today"),
-        ({"outcome": "stopped_by_user", "stopped_at": _ago(hours=10, minutes=1)}, "resume"),
+        ({"outcome": "stopped_by_user", "auto_stopped_at": _ago(hours=9, minutes=59)}, "stopped_today"),
+        ({"outcome": "stopped_by_user", "auto_stopped_at": _ago(hours=10, minutes=1)}, "resume"),
     ],
 )
 def test_ac1_due_reasons(tmp_path, last, reason):
@@ -212,7 +212,7 @@ def test_ac1_stopped_today_uses_the_local_date_across_offsets(tmp_path, monkeypa
     """停止の日時が別の時刻帯で書かれていても、今のローカルの日付で比べる。"""
     stopped = datetime(2026, 11, 25, 15, 30, tzinfo=timezone.utc)  # JST では 11-26 00:30
     _seed(tmp_path, minutes=1)
-    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=stopped.isoformat())
+    _put_ledger(tmp_path, outcome="stopped_by_user", auto_stopped_at=stopped.isoformat())
     assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
     monkeypatch.setattr(patrol_all, "_now", lambda: datetime(2026, 11, 27, 0, 0, tzinfo=_JST))
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
@@ -1112,17 +1112,17 @@ def test_226_ac6_manual_run_keeps_the_day_stop_of_the_automatic_runs(tmp_path, m
     assert _invoke(tmp_path, "--due")[1]["reason"] != "stopped_today"
 
 
-def test_226_ac6_manual_run_without_a_stop_and_with_a_legacy_stop(tmp_path, monkeypatch, children):
+def test_manual_run_does_not_inherit_a_legacy_stop(tmp_path, monkeypatch, children):
     _seed(tmp_path, minutes=1)
     _use(_Fake(), monkeypatch)
     _invoke(tmp_path, "--all")
     assert _ledger(tmp_path)["auto_stopped_at"] is None
     _seed(tmp_path, minutes=2)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
-    # auto_stopped_at の無い古い台帳の停止も引き継ぐ
     _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_ago(hours=1))
+    assert _invoke(tmp_path, "--due")[1]["reason"] != "stopped_today"
     _invoke(tmp_path, "--all")
-    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
+    assert _ledger(tmp_path)["auto_stopped_at"] is None
 
 
 def test_226_ac3_manual_run_does_not_touch_the_check_record(tmp_path, monkeypatch, children):
@@ -1221,7 +1221,7 @@ def test_237_the_ledger_keeps_what_patrol_cannot_fix(tmp_path, monkeypatch, chil
 
 def test_237_no_problems_are_recorded_for_a_rejected_rule(tmp_path, monkeypatch, children):
     _seed(tmp_path, works=1)
-    _write(tmp_path / _WORK / "MAINTENANCE.md", "---\norganize: nothing\n---\n")
+    _write(tmp_path / ".doggies/maintenance/work/MAINTENANCE.md", "---\norganize: nothing\n---\n")
     _use(_Fake(), monkeypatch)
     _invoke(tmp_path, "--all")
     entry = _ledger(tmp_path)["targets"]["work"]
@@ -1854,7 +1854,7 @@ def test_425_personal_catalog_honors_disabled_and_stopped(tmp_path, monkeypatch,
     with monkeypatch.context() as patch:
         patch.setattr(patrol_all, "_enabled", lambda project: False)
         assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
-    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_NOW.isoformat())
+    _put_ledger(tmp_path, outcome="stopped_by_user", auto_stopped_at=_NOW.isoformat())
     assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
     assert files.published(tmp_path, "b@local") is None
 
