@@ -7,7 +7,7 @@ import pytest
 
 from doggies.services import file_transcription as ft, shepherd_transcription as st
 from tests.services._fake_onnx_speech import FakeOnnx, install
-from tests.services.test_shepherd_transcription_in_process import _audio, _plan, TCPP
+from tests.services.test_shepherd_transcription_in_process import _audio, _plan, tcpp
 
 
 @pytest.mark.parametrize("error", ["", RuntimeError("発言を含む可能性のある例外")])
@@ -64,7 +64,7 @@ async def test_silent_half_needs_no_retry(tmp_path):
 async def test_partial_not_published_or_duplicated_on_resume(tmp_path, monkeypatch):
     audio = _audio(tmp_path / "audio.wav", seconds=2)
     original = audio.read_bytes()
-    _plan(monkeypatch, TCPP)
+    _plan(monkeypatch, tcpp())
     first = FakeOnnx(text=lambda n: ["完了", "", "前半", ""][n - 1])
     install(monkeypatch, first)
     partial = await st.transcribe_session_audio(audio)

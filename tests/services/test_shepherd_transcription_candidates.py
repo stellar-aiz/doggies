@@ -105,9 +105,9 @@ def test_malformed_complete_record_falls_back_without_raising(recorded, field, v
     directory, pcm, plan, run_id = recorded
     manifest.update(directory, delayed_transcription={"run_id": run_id, "reaped": True, "normal": normal})
     path = candidates.candidate_dir(directory, run_id) / "0-320000.json"
-    row = json.loads(path.read_text())
+    row = json.loads(path.read_text(encoding="utf-8"))
     row[field] = value
-    path.write_text(json.dumps(row))
+    path.write_text(json.dumps(row), encoding="utf-8")
     assert candidates.Candidates(directory, plan).match(0, 320000, pcm) is None
 
 
