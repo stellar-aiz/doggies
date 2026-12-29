@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import zipfile
 from pathlib import Path
 
@@ -188,16 +189,24 @@ def test_ac2_a_file_swapped_after_the_check_is_not_read(tmp_path, monkeypatch) -
     outside = tmp_path / "outside.docx"
     _docx(outside, _DOCX.replace("佐藤 花子", "外部の機密"))
     original = excerpt.excerpt
+    blocked: list[bool] = []
 
     def swap_then_read(copy: Path, **options: bool) -> excerpt.Excerpt:
-        target.unlink()
+        try:
+            target.unlink()
+        except PermissionError:
+            # Windows は開いている実体を消させないので、差し替え自体が起きない
+            assert sys.platform == "win32"
+            blocked.append(True)
+            return original(copy, **options)
         make_symlink(target, outside)
         return original(copy, **options)
 
     monkeypatch.setattr(excerpt, "excerpt", swap_then_read)
     result = DobermanTools(project).call("document_read", {"path": "2_Data/a.docx"})
     assert result["ok"] and "佐藤 花子" in result["text"] and "外部の機密" not in result["text"]
-    assert DobermanTools(project).call("document_read", {"path": "2_Data/a.docx"})["reason"] == "unsafe_entry"
+    if not blocked:
+        assert DobermanTools(project).call("document_read", {"path": "2_Data/a.docx"})["reason"] == "unsafe_entry"
 
 
 def test_reads_are_logged_without_the_text_and_doctor_reads_them(tmp_path) -> None:

@@ -28,7 +28,7 @@ def reflect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Reflect:
     (tmp_path / "0_KeyContext").mkdir()
     (tmp_path / _CHARTER).write_text(_OLD, encoding="utf-8")
     (tmp_path / "0_KeyContext/stakeholders.md").write_text("関係者\n", encoding="utf-8")
-    (tmp_path / _HISTORY).write_text("## 2026-11-01\n\n既存の経緯\n\n", encoding="utf-8")
+    (tmp_path / _HISTORY).write_text("## 2026-11-01\n\n既存の経緯\n\n", encoding="utf-8", newline="")
     assert context_proposals.plan(tmp_path)["status"] == "none"
     (tmp_path / MINUTES_RELDIR).mkdir(parents=True)
     (tmp_path / MINUTES_RELDIR / "20261202_new.md").write_text("目的を B に変える", encoding="utf-8")
@@ -50,7 +50,9 @@ def _chars(n: int) -> str:
 def test_propose_result_carries_the_size_after_applying(reflect: Reflect) -> None:
     """文字数上限（5,000 字）を超えるかを、反映した後の合計で判定し、propose の結果に載せる。"""
     project, _, _, tools = reflect
-    (project / "0_KeyContext/stakeholders.md").write_text(_chars(4800 - context_files.count_chars(_OLD)))
+    (project / "0_KeyContext/stakeholders.md").write_text(
+        _chars(4800 - context_files.count_chars(_OLD)), encoding="utf-8"
+    )
     assert context_files.key_context_size(project)["total"] == 4800
 
     over = _propose(tools, _chars(5001 - 4800 + context_files.count_chars(_OLD)))
@@ -67,11 +69,11 @@ def test_history_is_appended_first_then_charter_is_rewritten(reflect: Reflect) -
     staged = tools.call("history", {"command": "append", "text": _ENTRY})
     assert staged["ok"] and staged["staged"] and not staged["replaced"]
     assert (project / _HISTORY).read_bytes() == before  # 預かるだけで書かない
-    assert (project / _CHARTER).read_text() == _OLD
+    assert (project / _CHARTER).read_text(encoding="utf-8") == _OLD
 
     assert context_proposals.settle(project, key, selection)["outcome"] == "reflected"
     assert (project / _HISTORY).read_bytes() == f"## 2026-12-04\n\n{_ENTRY}\n\n".encode() + before
-    assert (project / _CHARTER).read_text() == _NEW
+    assert (project / _CHARTER).read_text(encoding="utf-8") == _NEW
 
 
 def test_retry_after_both_files_written_skips_and_logs(reflect: Reflect, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,7 +97,7 @@ def test_retry_after_both_files_written_skips_and_logs(reflect: Reflect, monkeyp
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all"):
         resumed = context_proposals.begin(project, "run-2")
         assert isinstance(resumed, dict) and resumed["outcome"] == "reflected"
-    assert (project / _HISTORY).read_text().count(_ENTRY) == 1
+    assert (project / _HISTORY).read_text(encoding="utf-8").count(_ENTRY) == 1
     report = inspect_run(project, next((project_logs(project) / "doberman").glob("*-patrol-all")))
     skipped = [e for e in report["events"] if e["event"] == "context_proposal_write_skipped"]
     assert skipped == [{"event": "context_proposal_write_skipped", "reason": "already_applied", "path": "charter.md"}]
@@ -115,7 +117,7 @@ def test_failed_history_append_leaves_charter_untouched(reflect: Reflect, monkey
     monkeypatch.setattr(context_files, "_append", fail)
     result = context_proposals.settle(project, key, selection)
     assert (result["outcome"], result["reason"]) == ("failed", "history_failed")
-    assert (project / _CHARTER).read_text() == _OLD
+    assert (project / _CHARTER).read_text(encoding="utf-8") == _OLD
     assert context_proposals.unconsidered(project) == selection.minutes
 
 
@@ -127,7 +129,7 @@ def test_second_append_replaces_the_first_and_says_so(reflect: Reflect) -> None:
     second = tools.call("history", {"command": "append", "text": _ENTRY})
     assert second["replaced"] and "置き換えました" in second["note"]
     context_proposals.settle(project, key, selection)
-    history = (project / _HISTORY).read_text()
+    history = (project / _HISTORY).read_text(encoding="utf-8")
     assert _ENTRY in history and "前の 1 件" not in history
 
 
@@ -139,7 +141,7 @@ def test_invalid_entry_is_rejected_without_failing_the_run(reflect: Reflect) -> 
     assert tools.call("history", {"command": "append", "text": " "})["reason"] == "empty_entry"
     assert tools.call("history", {"command": "append", "text": _ENTRY})["ok"]
     assert context_proposals.settle(project, key, selection)["outcome"] == "reflected"
-    assert _ENTRY in (project / _HISTORY).read_text()
+    assert _ENTRY in (project / _HISTORY).read_text(encoding="utf-8")
 
 
 def test_memory_writes_are_refused_during_the_reflection(reflect: Reflect) -> None:
@@ -183,4 +185,4 @@ def test_legacy_draft_is_discarded_by_name_and_can_be_staged_again(reflect: Refl
         "fields": ["charter.md", "no_change"],
     }
     assert "secret body" not in (run / "events.jsonl").read_text(encoding="utf-8")
-    assert (project / _CHARTER).read_text() == _NEW
+    assert (project / _CHARTER).read_text(encoding="utf-8") == _NEW

@@ -342,9 +342,9 @@ def test_issue35_read_source_reads_generated_files(tmp_path):
     """#35 AC-1: 生成の印のある ``INDEX.md`` も普通の議事録として、LLM が読め、未確認に数える。"""
     root = tmp_path / _MINUTES
     root.mkdir(parents=True)
-    (root / "INDEX.md").write_text("﻿---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n", encoding="utf-8")
+    (root / "INDEX.md").write_bytes("﻿---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n".encode())
     (root / "202610").mkdir()
-    (root / "202610" / "INDEX.md").write_text("# 人が置いた議事録\n", encoding="utf-8")
+    (root / "202610" / "INDEX.md").write_bytes("# 人が置いた議事録\n".encode())
     marked = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/INDEX.md")
     assert marked["ok"] and marked["text"] == "---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n"
     read = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/202610/INDEX.md")

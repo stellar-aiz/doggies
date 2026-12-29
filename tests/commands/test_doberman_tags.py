@@ -184,7 +184,9 @@ def test_a_copied_work_gets_a_new_id_and_the_original_keeps_it(tmp_path: Path, m
     assert len(_rows(tmp_path, "work")) == 2
     # 付け直しは目次の段の中で、目次を書く前に済んでいる
     [run] = [
-        path for path in project_logs(tmp_path).rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
+        path
+        for path in project_logs(tmp_path).rglob("events.jsonl")
+        if "work_tag_id_reissued" in path.read_text(encoding="utf-8")
     ]
     names = [json.loads(line)["event"] for line in run.read_text(encoding="utf-8").splitlines()]
     assert names.index("work_tag_id_reissued") < names.index("work_index_written")
@@ -563,7 +565,7 @@ def test_115_the_reason_shown_for_a_mismatched_tag_does_not_guess_its_history(tm
     folder = tmp_path / _WORK / "20261102_1000_検討"
     (folder / "v1").mkdir(parents=True)
     (folder / "v1" / "memo.md").write_text("# 検討\n", encoding="utf-8")
-    (folder / "TAG.md").write_text(old, encoding="utf-8")
+    (folder / "TAG.md").write_bytes(old.encode("utf-8"))
     for module in (minutes_tags, work_tags, data_tags):
         monkeypatch.setattr(module, "resolve", _Fake().resolve)
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--target", "work", "--limit", "0"])
