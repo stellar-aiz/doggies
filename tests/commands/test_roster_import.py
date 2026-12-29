@@ -18,6 +18,7 @@ from doggies.cli import cli
 from doggies.services import project_registry as pr
 from doggies.services import roster
 from doggies.services.project_memory import MEMORY_DIR
+from tests.link_fixtures import make_dir_link, make_symlink
 
 MEMBERS = (
     '---\ndescription: "自社の概要と人物"\n---\n\n# 株式会社サンプル\n\nAI 戦略コンサルティングの会社。\n\n'
@@ -234,7 +235,7 @@ def test_rejects_folders_that_are_not_rosters(project: Path, people: Path, tmp_p
     empty = tmp_path / "empty"
     empty.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(people, target_is_directory=True)
+    make_dir_link(link, people)
     for folder, reason in (
         (empty, "roster_not_found"),
         (tmp_path / "nowhere", "roster_not_found"),
@@ -253,7 +254,7 @@ def test_rejects_folders_that_are_not_rosters(project: Path, people: Path, tmp_p
 def test_roster_through_a_linked_ancestor_is_read(project: Path, people: Path, tmp_path: Path) -> None:
     """同期フォルダへ別名のリンクを張る使い方（祖先がリンク）は通す。"""
     alias = tmp_path / "alias"
-    alias.symlink_to(people.parent, target_is_directory=True)
+    make_dir_link(alias, people.parent)
     code, payload = _run(project, alias / "people")
     assert (code, payload["result"]) == (0, "created")
 
@@ -269,7 +270,7 @@ def test_too_large_team_is_not_written(project: Path, people: Path) -> None:
 def test_linked_or_unreadable_units_are_reported(project: Path, people: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text("# 外\n", encoding="utf-8")
-    (people / "partners" / "link.md").symlink_to(outside)
+    make_symlink(people / "partners" / "link.md", outside)
     (people / "partners" / "sjis.md").write_bytes("自社".encode("shift_jis"))
     (people / "partners" / "._ミナト.md").write_text("x", encoding="utf-8")  # 同期が置く隠しファイルは名簿ではない
     code, payload = _run(project, people)
@@ -293,7 +294,7 @@ def test_team_not_written_by_import_has_no_previous_selection(project: Path, peo
 def test_team_file_must_be_a_plain_file(project: Path, people: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text("外\n", encoding="utf-8")
-    (project / "0_KeyContext" / "team.md").symlink_to(outside)
+    make_symlink(project / "0_KeyContext" / "team.md", outside)
     code, payload = _run(project, people, "--yes")
     assert (code, payload["reason"]) == (1, "symlink_rejected")
     assert outside.read_text(encoding="utf-8") == "外\n"
@@ -344,10 +345,11 @@ def test_runlog_names_bundles_but_not_people_or_text(project: Path, people: Path
     _run(project, people, "--only", "members", "--only", f"{P}:佐藤 花子")
     logs = list((project_logs(project) / "project").glob("*roster-import*/*"))
     text = "\n".join(p.read_text(encoding="utf-8") for p in logs if p.is_file())
-    assert "roster_import" in text and str(people) in text and '"created"' in text and P in text
+    assert "roster_import" in text and '"created"' in text and P in text
     event = next(json.loads(line) for line in text.splitlines() if '"roster_import"' in line and '"bundles"' in line)
     fields = event.get("payload", event)
     assert {"unit": P, "selected": 1, "total": 3, "error": None} in fields["bundles"] and fields["bytes"] > 0
+    assert fields["roster_dir"] == str(people)  # 文字列の探索だと、JSON が区切りを二重にする Windows で見つからない
     for secret in ("佐藤", "青木", "代表", "AI 戦略"):
         assert secret not in text
 

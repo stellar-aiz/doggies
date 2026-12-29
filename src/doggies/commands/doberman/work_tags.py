@@ -37,7 +37,7 @@ from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman import tag as tag_rules
 from doggies.domain.doberman.maintenance import Maintenance
 from doggies.domain.doberman.tag import TAG_NAME
-from doggies.paths import is_link
+from doggies.paths import is_link, long_path
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
 
@@ -115,7 +115,7 @@ def _listing(folder: Path) -> list[str]:
     def visit(directory: Path, prefix: str) -> Iterator[str]:
         folders: list[str] = []
         names: list[str] = []
-        with os.scandir(directory) as entries:
+        with os.scandir(long_path(directory)) as entries:
             for entry in entries:
                 if entry.name.startswith(".") or (not prefix and entry.name == TAG_NAME) or _entry_is_link(entry):
                     continue

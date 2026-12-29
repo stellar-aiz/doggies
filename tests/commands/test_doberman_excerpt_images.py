@@ -180,6 +180,7 @@ def _cut_jpeg() -> bytes:
         ("text.jpg", "画像ではない文字".encode(), "UnidentifiedImageError"),
         ("cut.jpg", _cut_jpeg(), "OSError"),
     ],
+    ids=["head.png", "text.jpg", "cut.jpg"],  # 画像のバイト列をテスト名に入れない（Windows の環境変数の上限を超える）
 )
 def test_ac5_a_broken_image_is_broken_not_unreadable(tmp_path, name, data, error):
     """Pillow の例外の多くは OSError の子なので、読み口で捕まえないと「開けなかった」に化ける。"""

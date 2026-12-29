@@ -31,6 +31,7 @@ def test_a_document_is_split_into_the_checked_head_and_the_body():
         (b"---\nsecret: a\n---\n", Rejection("schema", "additionalProperties", "secret")),
         ("---\nname: a\n---\n".encode() + b"x" * (MAX_CRITERIA_CHARS + 1), Rejection("criteria_too_large")),
     ],
+    ids=lambda value: value.reason if isinstance(value, Rejection) else "data",  # 大きな中身をテスト名に入れない
 )
 def test_rejections_are_named(data, expected):
     assert read_document(data, _SCHEMA) == expected

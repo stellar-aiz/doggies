@@ -6,6 +6,7 @@ desktop は起動しない（起動と終了は、子を持つ偽のプロセス
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 
@@ -111,8 +112,6 @@ def _fake_launch(tmp_path, code: str) -> desktop_app.LaunchPlan:
 
 
 def _alive(pid: int) -> bool:
-    import os
-
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -120,6 +119,10 @@ def _alive(pid: int) -> bool:
     return True
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="desktop の起動と終了は POSIX のプロセスグループを使う")
+
+
+@posix_only
 def test_start_times_out_and_stops_the_process_group(tmp_path):
     # 子を 1 つ起こしてから眠る（npm → vite・desktop のように、グループの中に子が居る形）
     code = (
@@ -140,6 +143,7 @@ def test_start_times_out_and_stops_the_process_group(tmp_path):
     assert not _alive(child), "グループの中の子が残った"
 
 
+@posix_only
 def test_start_reports_early_exit(tmp_path):
     app = desktop_app.DesktopApp(
         _fake_launch(tmp_path, "print('壊れた'); raise SystemExit(3)"), tmp_path / "desktop.log"

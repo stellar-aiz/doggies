@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +21,7 @@ from doggies.commands.doberman.doctor import inspect_run
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.services.runlog import RunLog
 from tests.commands.conftest import read_runlog_events
+from tests.link_fixtures import make_symlink
 
 _CONTEXT = Path("0_KeyContext")
 _LEDGER = Path(".doggies/doberman/context-proposals.json")
@@ -249,7 +249,7 @@ def test_ac3_unreadable_document_is_not_treated_as_empty(tmp_path, monkeypatch, 
     outside = tmp_path / "outside.md"
     outside.write_text("対象外\n", encoding="utf-8")
     if kind == "link":
-        os.symlink(outside, target)
+        make_symlink(target, outside)
     else:
         target.write_bytes(b"\xff\xfe broken")
     before = target.read_bytes()

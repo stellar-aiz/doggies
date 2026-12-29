@@ -75,7 +75,7 @@ def project(tmp_path):
 
 def _run(project: Path, *args: str) -> tuple[int, list[dict], str]:
     out = project.parent / "out"
-    env = {**os.environ, "PYTHONPATH": str(REPO)}
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}  # 子の出力を端末の文字コードにしない
     proc = subprocess.run(  # noqa: S603
         [sys.executable, "-m", "pytest", "-c", str(project / "pytest.ini"), str(project), "--behavior-out", str(out)]
         + list(args),

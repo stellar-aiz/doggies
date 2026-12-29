@@ -29,6 +29,7 @@ from doggies.services.runlog_paths import project_logs
 from doggies.services.confinement import _seatbelt_base_policy as base_policy
 from doggies.services.confinement import seatbelt
 from tests.commands.conftest import FakeAsyncProc
+from tests.link_fixtures import make_symlink
 from tests.services.confinement import canary
 
 
@@ -1703,7 +1704,7 @@ def test_seed_codex_config_does_not_follow_a_symlink_left_by_the_child(tmp_path,
     child_home.mkdir(parents=True)
     outside = tmp_path / "outside.txt"
     outside.write_text("unchanged", encoding="utf-8")
-    (child_home / "config.toml").symlink_to(outside)
+    make_symlink(child_home / "config.toml", outside)
     seatbelt._seed_codex_home(child_home)
     assert outside.read_text(encoding="utf-8") == "unchanged"
     assert not (child_home / "config.toml").is_symlink()
