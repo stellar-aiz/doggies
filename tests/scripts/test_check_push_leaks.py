@@ -89,7 +89,7 @@ def test_rules_missing_file_is_an_error(tmp_path: Path) -> None:
 
 def test_rules_without_use_default_is_an_error(tmp_path: Path) -> None:
     rules = tmp_path / "rules.toml"
-    rules.write_text(RULES_TOML.replace("useDefault = true", "useDefault = false"))
+    rules.write_text(RULES_TOML.replace("useDefault = true", "useDefault = false"), encoding="utf-8")
     with pytest.raises(cpl.LeakCheckError, match="useDefault"):
         cpl.resolve_rules(str(rules))
 
@@ -148,7 +148,7 @@ def _run(args: list[str], cwd: Path, env: dict[str, str], stdin: str = "") -> su
 
 
 def _commit(work: Path, env: dict[str, str], name: str, text: str, message: str | None = None) -> str:
-    (work / name).write_text(text)
+    (work / name).write_text(text, encoding="utf-8")
     assert _run(["git", "add", name], work, env).returncode == 0
     assert _run(["git", "commit", "-q", "-m", message or f"edit {name}"], work, env).returncode == 0
     return _run(["git", "rev-parse", "HEAD"], work, env).stdout.strip()
@@ -161,7 +161,7 @@ def fake(tmp_path: Path) -> tuple[Path, dict[str, str], Path, str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     gl = bindir / "gitleaks"
-    gl.write_text(FAKE_GITLEAKS.format(python=sys.executable))
+    gl.write_text(FAKE_GITLEAKS.format(python=sys.executable), encoding="utf-8")
     gl.chmod(0o755)
     log = tmp_path / "gitleaks.log"
     env["PATH"] = f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin"
@@ -182,7 +182,7 @@ def test_main_clean_passes_and_warns_without_rules(fake) -> None:
     proc = _check(work, env, stdin)
     assert proc.returncode == 0, proc.stderr
     assert "顧客名は検査していません" in proc.stderr
-    calls = log.read_text().splitlines()
+    calls = log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 2  # 差分（git）とコミットメッセージ（dir）
     argv = json.loads(calls[0])
     assert argv[:3] == ["git", "--log-opts", f"--remerge-diff --no-textconv {stdin.split()[1]}"]
@@ -195,12 +195,12 @@ def test_main_clean_passes_and_warns_without_rules(fake) -> None:
 def test_main_passes_rules_when_configured(fake, tmp_path: Path) -> None:
     work, env, log, stdin = fake
     rules = tmp_path / "rules.toml"
-    rules.write_text(RULES_TOML)
+    rules.write_text(RULES_TOML, encoding="utf-8")
     _run(["git", "config", "doggies.leakRules", str(rules)], work, env)
     proc = _check(work, env, stdin)
     assert proc.returncode == 0, proc.stderr
     assert "顧客名は検査していません" not in proc.stderr
-    argv = json.loads(log.read_text().splitlines()[0])
+    argv = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
     assert argv[argv.index("--config") + 1] == str(rules)
 
 
@@ -266,10 +266,10 @@ def pushrepo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     assert _run(["git", "init", "-q", "-b", "main", str(work)], tmp_path, env).returncode == 0
     assert _run(["git", "remote", "add", "origin", str(remote)], work, env).returncode == 0
     hook = work / ".git" / "hooks" / "pre-push"
-    hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{SCRIPT}" "$@"\n')
+    hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{SCRIPT}" "$@"\n', encoding="utf-8")
     hook.chmod(0o755)
     rules = tmp_path / "rules.toml"
-    rules.write_text(RULES_TOML)
+    rules.write_text(RULES_TOML, encoding="utf-8")
     assert _run(["git", "config", "doggies.leakRules", str(rules)], work, env).returncode == 0
     _commit(work, env, "readme.txt", "start\n")
     assert _push(work, env, "--no-verify", "main").returncode == 0
@@ -293,7 +293,7 @@ def test_push_that_only_removes_client_name_passes(pushrepo) -> None:
     work, env = pushrepo
     _commit(work, env, "notes.md", f"{TERM}\n")
     assert _push(work, env, "--no-verify", "main").returncode == 0
-    (work / "notes.md").write_text("cleaned\n")
+    (work / "notes.md").write_text("cleaned\n", encoding="utf-8")
     _run(["git", "commit", "-q", "-am", "remove"], work, env)
     proc = _push(work, env, "main")
     assert proc.returncode == 0, proc.stderr
@@ -354,9 +354,9 @@ def test_repo_config_and_env_cannot_replace_default_rules(pushrepo, tmp_path: Pa
     work, env = pushrepo
     _run(["git", "config", "--unset", "doggies.leakRules"], work, env)
     no_defaults = '[[rules]]\nid = "only"\nregex = "NEVERMATCHES"\n'
-    (work / ".gitleaks.toml").write_text(no_defaults)  # コミットしなくても gitleaks は読む
+    (work / ".gitleaks.toml").write_text(no_defaults, encoding="utf-8")  # コミットしなくても gitleaks は読む
     env_config = tmp_path / "env.toml"
-    env_config.write_text(no_defaults)
+    env_config.write_text(no_defaults, encoding="utf-8")
     env["GITLEAKS_CONFIG"] = str(env_config)
     _commit(work, env, "config.txt", f"token = {_fake_token()}\n")
     proc = _push(work, env, "main")
@@ -371,7 +371,7 @@ def test_secret_added_while_resolving_a_merge_is_blocked(pushrepo) -> None:
     _run(["git", "checkout", "-q", "main"], work, env)
     _commit(work, env, "main.md", "main\n")
     assert _run(["git", "merge", "-q", "--no-commit", "--no-ff", "side"], work, env).returncode == 0
-    (work / "merged.md").write_text(f"{TERM}\n")
+    (work / "merged.md").write_text(f"{TERM}\n", encoding="utf-8")
     _run(["git", "add", "merged.md"], work, env)
     assert _run(["git", "commit", "-q", "-m", "merge side"], work, env).returncode == 0
     proc = _push(work, env, "main")
@@ -466,7 +466,7 @@ def test_root_commit_is_checked_even_with_show_root_off(tmp_path: Path) -> None:
     assert _run(["git", "init", "-q", "-b", "main", str(work)], tmp_path, env).returncode == 0
     assert _run(["git", "config", "log.showRoot", "false"], work, env).returncode == 0
     rules = tmp_path / "rules.toml"
-    rules.write_text(RULES_TOML)
+    rules.write_text(RULES_TOML, encoding="utf-8")
     _run(["git", "config", "doggies.leakRules", str(rules)], work, env)
     sha = _commit(work, env, "root.md", f"{TERM}\n")
     proc = _run([sys.executable, str(SCRIPT)], work, env, f"refs/heads/main {sha} refs/heads/main {ZERO}\n")
@@ -502,7 +502,7 @@ def test_path_added_in_a_merge_is_checked(pushrepo) -> None:
     _run(["git", "checkout", "-q", "main"], work, env)
     _commit(work, env, "main.md", "main\n")
     assert _run(["git", "merge", "-q", "--no-commit", "--no-ff", "side"], work, env).returncode == 0
-    (work / f"{TERM}_x.md").write_text("unrelated\n")
+    (work / f"{TERM}_x.md").write_text("unrelated\n", encoding="utf-8")
     _run(["git", "add", "."], work, env)
     assert _run(["git", "commit", "-q", "-m", "merge side"], work, env).returncode == 0
     proc = _push(work, env, "main")
@@ -551,7 +551,7 @@ def test_japanese_file_name_is_checked(pushrepo) -> None:
 def test_textconv_cannot_hide_the_diff(pushrepo) -> None:
     work, env = pushrepo
     (work / ".git" / "info").mkdir(exist_ok=True)
-    (work / ".git" / "info" / "attributes").write_text("*.md diff=hide\n")
+    (work / ".git" / "info" / "attributes").write_text("*.md diff=hide\n", encoding="utf-8")
     assert _run(["git", "config", "diff.hide.textconv", "true"], work, env).returncode == 0
     _commit(work, env, "notes.md", f"{TERM}\n")
     proc = _push(work, env, "main")
