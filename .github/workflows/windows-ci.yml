@@ -81,6 +81,10 @@ on:
       - "src/doggies/services/tool_relay.py"
       - "tests/commands/test_plugin_cli.py"
       - "tests/plugin_fixtures.py"
+      # ルーチンの ID 付けと実行の開始。dir_fd など Windows で使えない書き方は Linux の CI では捕まらない（#574）。
+      - "src/doggies/commands/work/**"
+      - "tests/commands/test_work_tag_ids.py"
+      - "tests/commands/test_work_start.py"
       - "scripts/env-provision"
       - "tests/conftest.py"
       - "pyproject.toml"
@@ -147,6 +151,10 @@ on:
       - "src/doggies/services/tool_relay.py"
       - "tests/commands/test_plugin_cli.py"
       - "tests/plugin_fixtures.py"
+      # ルーチンの ID 付けと実行の開始。dir_fd など Windows で使えない書き方は Linux の CI では捕まらない（#574）。
+      - "src/doggies/commands/work/**"
+      - "tests/commands/test_work_tag_ids.py"
+      - "tests/commands/test_work_start.py"
       - "scripts/env-provision"
       - "tests/conftest.py"
       - "pyproject.toml"
@@ -242,6 +250,18 @@ jobs:
       # 解消条件: Windows をサポート対象から外したとき。
       - name: Husky chat locks in the local area (#201)
         run: uv run --no-sync pytest tests/commands/test_husky_chat_lock.py tests/commands/test_husky_chat_lock_local_area.py tests/commands/test_husky_long_paths.py -q -rs
+      # Windows を使う理由: ルーチンの ID 付けと実行の開始は、Windows では dir_fd を使えないので別の経路で確かめる。
+      # Linux では動くが Windows では動かない書き方は、Linux の CI（全テスト）では捕まらない（#574）。
+      # 解消条件: Windows をサポート対象から外したとき。
+      # --deselect の 2 件は、テスト名が長すぎて PYTEST_CURRENT_TEST が Windows の環境変数の上限（32,767 文字）を
+      # 超えて ERROR になる（#575）。#575 が片付いたら外す。
+      - name: Routine on Windows (#574)
+        run: >-
+          uv run --no-sync pytest
+          tests/commands/test_work_tag_ids.py
+          tests/commands/test_work_start.py
+          --deselect tests/commands/test_work_start.py::test_issue106_large_or_headless_tag_is_reported_and_left_alone
+          -q -rs
       - name: Windows fixture provision (#2805)
         shell: bash
         env:
