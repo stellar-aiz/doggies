@@ -208,7 +208,7 @@ def seed(home: Path) -> Path:
             data["projects"].append({"path": str(path), "name": label})
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    recent = sorted(
+    recent_ids = sorted(
         f"r{rule}:{e}:{name}"
         for rule, name in ((1, "onsite.wav"), (1, "remote.wav"), (2, "transcription"), (3, "audio.wav"))
     )
@@ -222,7 +222,7 @@ def seed(home: Path) -> Path:
         "bulk_protected_runs": bulk_runs[:20],
         "expected_candidates": sorted(
             [
-                *recent,
+                *recent_ids,
                 f"r2:{a}:transcription",
                 f"r2:{b}:transcription",
                 f"r3:{a}:audio.wav",
@@ -240,7 +240,7 @@ def seed(home: Path) -> Path:
         "conversation_temp": str(conversation_temp),
         "conversations": conversations,
         # 30 日未満の会議の録音と文字起こしの途中経過（手動では選べる。Issue #567 AC-4）
-        "recent_candidates": recent,
+        "recent_candidates": recent_ids,
     }
     target = home / "free-up.json"
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
