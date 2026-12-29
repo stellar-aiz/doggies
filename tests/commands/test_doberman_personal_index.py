@@ -156,10 +156,10 @@ def cite(table, source, position, *options, reason=None):
     ["参照した。ただし採用しなかった。", "採用を見送った。", "使用したが撤回。", "使用した。\n後日訂正", "", "を確認"],
 )
 def test_cite_only_one_position(project, line):
-    Path(MINUTES).write_text("会議\n旧版.xlsx（試算!B2）" + line)
+    Path(MINUTES).write_text("会議\n旧版.xlsx（試算!B2）" + line, encoding="utf-8")
     invoke(*ARGS)
     row = cite("personal_links", MINUTES, "L2")
-    assert row["value"] == Path(MINUTES).read_text().splitlines()[1]
+    assert row["value"] == Path(MINUTES).read_text(encoding="utf-8").splitlines()[1]
     cell = cite("personal_links", OLD, "試算!B2")
     assert cell["value"] == "120" and "amount" not in row and "amount" not in cell
     cite("personal_links", OLD, "試算!Z9", reason="invalid_location")
@@ -170,14 +170,15 @@ def test_cite_only_one_position(project, line):
 def test_ac4_rebuild(project):
     invoke(*ARGS)
     original = (
-        GUIDE.read_text() + "訂正を残す\n```sql\nSELECT count(*)=1 FROM personal_evidence WHERE label='訂正'\n```\n"
+        GUIDE.read_text(encoding="utf-8")
+        + "訂正を残す\n```sql\nSELECT count(*)=1 FROM personal_evidence WHERE label='訂正'\n```\n"
     )
-    GUIDE.write_text(original)
+    GUIDE.write_text(original, encoding="utf-8", newline="")
     DB.unlink()
     invoke("--rebuild")
-    assert GUIDE.read_text() == original
+    assert GUIDE.read_text(encoding="utf-8") == original
     before = DB.read_bytes()
-    GUIDE.write_text(original.replace("count(*)=1", "count(*)=2"))
+    GUIDE.write_text(original.replace("count(*)=1", "count(*)=2"), encoding="utf-8", newline="")
     assert "correction_conflict" in invoke("--rebuild", ok=False)
     assert DB.read_bytes() == before
     write_book(OLD, 700)
@@ -191,7 +192,7 @@ def test_ac5_limits(tmp_path, monkeypatch):
     path = Path("試験.md")
     path.write_bytes(b"x" * (index_proposal.MAX_INPUT + 1))
     assert "input_limit" in invoke(secret, "--source", path.name, ok=False)
-    path.write_text(secret)
+    path.write_text(secret, encoding="utf-8")
     folder = tmp_path / "session"
     folder.mkdir()
 
@@ -399,7 +400,7 @@ def test_301_ac2_ac6(project, monkeypatch):
     new = "2_Data/翌月.xlsx"
     write_book(new, 222)
     write_book(NEW, 160)
-    Path("2_Data/外部.txt").write_text("対象外")
+    Path("2_Data/外部.txt").write_text("対象外", encoding="utf-8")
 
     observe()
     invoke("--refresh")
@@ -407,7 +408,7 @@ def test_301_ac2_ac6(project, monkeypatch):
     assert query("SELECT amount FROM personal_links") == [["120"]]
     assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["160"]]
     assert query("SELECT value FROM personal_evidence WHERE label='延期'") == [["6月 延期"]]
-    assert "外部.txt" not in GUIDE.read_text()
+    assert "外部.txt" not in GUIDE.read_text(encoding="utf-8")
     rows = query("SELECT * FROM personal_evidence")
     DB.unlink()
     invoke("--rebuild")
@@ -469,7 +470,7 @@ def test_301_ac5_ac6_ac7(project, case):
     if case == "定義":
         project["ddl"].append("CREATE TABLE extra(v)")
     if case == "追記":
-        GUIDE.write_text(GUIDE.read_text() + "追記")
+        GUIDE.write_text(GUIDE.read_text(encoding="utf-8") + "追記", encoding="utf-8", newline="")
     if case == "表":
         with sqlite3.connect(DB) as db:
             db.execute("UPDATE personal_evidence SET label='手修正'")
@@ -493,13 +494,13 @@ def test_301_ac7_move(project, count):
     from doggies.utils.object_id import new_id
 
     tag = f"---\nid: {new_id('data')}\n---\n"
-    Path("2_Data/TAG.md").write_text(tag)
+    Path("2_Data/TAG.md").write_text(tag, encoding="utf-8")
     invoke(*ARGS, *SCOPE)
     before = DB.read_bytes()
     for n in range(count):
         folder = Path(f"2_Data/{n}")
         folder.mkdir()
-        (folder / "TAG.md").write_text(tag)
+        (folder / "TAG.md").write_text(tag, encoding="utf-8")
         (folder / Path(NEW).name).write_bytes(Path(NEW).read_bytes())
     Path(NEW).unlink()
     observe()

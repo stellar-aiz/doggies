@@ -188,14 +188,14 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
 
     if target == "minutes":
         # タグを消して書き直させる（議事録のタグはファイルの先頭にある）
-        source.write_text("# 会議 added 改訂\nnew file")
+        source.write_text("# 会議 added 改訂\nnew file", encoding="utf-8")
         revised = "改訂"
     elif target == "work":
         revised = "revised.md"
         source.rename(source.with_name(revised))
     else:
         revised = "改訂された営業資料"
-        source.write_text(revised)
+        source.write_text(revised, encoding="utf-8")
     reopen()
     if target == "minutes":
         assert fake.asked == ["added 改訂"]

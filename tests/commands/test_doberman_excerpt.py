@@ -282,7 +282,7 @@ def test_a_cut_or_huge_zip_directory_is_a_reason_not_an_error(tmp_path, monkeypa
 
 @pytest.mark.parametrize("name", ["会議.vtt", "集計.py"])
 def test_ac6_vtt_and_py_are_read_as_text(tmp_path, name):
-    (tmp_path / name).write_text("WEBVTT\n\n00:00.000 --> 00:01.000\n開始します\n", encoding="utf-8")
+    (tmp_path / name).write_bytes("WEBVTT\n\n00:00.000 --> 00:01.000\n開始します\n".encode())
     found = excerpt.excerpt(tmp_path / name)
     assert found.format == "text" and found.problem is None and found.text.startswith("WEBVTT\n")
 
