@@ -53,7 +53,9 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 - 消すときは親のフォルダを ``pinned_directory`` で固定し、その中の名前で消す。リンク・reparse point はたどらない。
   会話用フォルダは Windows で 260 文字を超えるパスと読み取り専用のファイルを含むので、
   拡張長の綴り（``paths.long_path``）の根から固定し、読み取り専用の属性を外してから消す
-- 消したもの・消さなかったもの（理由つき）・合計サイズを RunLog に残す。サイズは論理サイズ（``st_size``）
+- 消したもの・消さなかったもの（理由つき）・合計サイズを RunLog に残す。サイズは論理サイズ（``st_size``）。
+  サイズを測るのは手動（調査と ``--only``）だけ。自動整備（``automatic``）は要否判定から削除まで容量のための
+  走査をせず、``size_bytes``・``freed_bytes`` を記録しない（0 とも書かない。Issue #588）。件数と理由は残す
 
 ## 終了コード
 
@@ -284,16 +286,13 @@ def _session_busy(project: Path, ts: str) -> str | None:
         return "session_lock_unavailable"
 
 
-def _candidate(project: Path, rule: int, key: str, name: str) -> dict:
+def _candidate(project: Path, rule: int, key: str, name: str, measure: bool) -> dict:
     path = f"{_parent(rule, key).as_posix()}/{name}"
-    return {
-        "id": _ident(rule, key, name),
-        "rule": rule,
-        "path": path,
-        "kind": "directory" if RULES[rule].directory else "file",
-        "size_bytes": _size(project / path),
-        "reason": RULES[rule].reason,
-    }
+    found: dict = {"id": _ident(rule, key, name), "rule": rule, "path": path}
+    found["kind"] = "directory" if RULES[rule].directory else "file"
+    if measure:
+        found["size_bytes"] = _size(project / path)
+    return {**found, "reason": RULES[rule].reason}
 
 
 def _session_targets(session: Path) -> list[tuple[int, str]]:
@@ -304,7 +303,7 @@ def _session_targets(session: Path) -> list[tuple[int, str]]:
     return targets
 
 
-def _scan_sessions(project: Path) -> tuple[list[dict], list[dict]]:
+def _scan_sessions(project: Path, measure: bool) -> tuple[list[dict], list[dict]]:
     root = project / SESSIONS_DIR
     candidates: list[dict] = []
     excluded: list[dict] = []
@@ -322,7 +321,7 @@ def _scan_sessions(project: Path) -> tuple[list[dict], list[dict]]:
         if not _SESSION_NAME.fullmatch(session.name) or stamp_from_name(session.name) is None:
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
-        found, skipped = _scan_session(project, session)
+        found, skipped = _scan_session(project, session, measure)
         excluded += skipped
         # ロックは候補を持つ会議だけ確かめる（確かめるとロックファイルができ、ロックファイルは消さない仕様のため）。
         busy = _session_busy(project, session.name) if found else None
@@ -333,7 +332,7 @@ def _scan_sessions(project: Path) -> tuple[list[dict], list[dict]]:
     return candidates, excluded
 
 
-def _scan_session(project: Path, session: Path) -> tuple[list[dict], list[dict]]:
+def _scan_session(project: Path, session: Path, measure: bool) -> tuple[list[dict], list[dict]]:
     """1 つの会議フォルダの候補と、外したもの。日数は数えない（保存期間は自動整備だけが守る。Issue #567）。"""
     found: list[dict] = []
     excluded: list[dict] = []
@@ -345,13 +344,13 @@ def _scan_session(project: Path, session: Path) -> tuple[list[dict], list[dict]]
             continue
         state = _entry_state(session, rule, name)
         if state is None:
-            found.append(_candidate(project, rule, session.name, name))
+            found.append(_candidate(project, rule, session.name, name, measure))
         else:
             excluded.append({"id": _ident(rule, session.name, name), "rule": rule, "path": path, "reason": state})
     return found, excluded
 
 
-def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict], list[dict]]:
+def _scan_logs(project: Path, now: datetime, log: _Recorder, measure: bool) -> tuple[list[dict], list[dict]]:
     """端末内の当該案件の実行ログ（規則 4）だけをたどる。案件内の旧実行ログは見ない（Issue #572）。"""
     root = project_logs(project)
     rule = LOCAL_LOG
@@ -376,7 +375,7 @@ def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict]
             # 規則 4 は日数を見ない。30 日の保存期間は自動整備だけが ``_auto_hold`` で守る（Issue #571）。
             state = groom_logs.run_state(root, parent, name, now)
             if state is None:
-                candidates.append(_candidate(root, rule, dog_dir.name, name))
+                candidates.append(_candidate(root, rule, dog_dir.name, name, measure))
                 found += 1
             else:
                 excluded.append(
@@ -434,19 +433,15 @@ def _conversation_ident(kind: str, key: str, form: str) -> str:
     return f"r{CONVERSATION}:{kind}:{key}:{form}"
 
 
-def _conversation_candidate(kind: str, chat: dict, form: str, folder: Path) -> dict:
-    return {
-        "id": _conversation_ident(kind, chat["chat_key"], form),
-        "rule": CONVERSATION,
-        "path": folder.name,
-        "kind": "directory",
-        "size_bytes": _size(Path(long_path(folder))),
-        "reason": RULES[CONVERSATION].reason,
-        "last_used": _last_used(chat).isoformat(timespec="seconds"),
-    }
+def _conversation_candidate(kind: str, chat: dict, form: str, folder: Path, measure: bool) -> dict:
+    ident = _conversation_ident(kind, chat["chat_key"], form)
+    found: dict = {"id": ident, "rule": CONVERSATION, "path": folder.name, "kind": "directory"}
+    if measure:
+        found["size_bytes"] = _size(Path(long_path(folder)))
+    return {**found, "reason": RULES[CONVERSATION].reason, "last_used": _last_used(chat).isoformat(timespec="seconds")}
 
 
-def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[str]) -> list[dict] | str:
+def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[str], measure: bool) -> list[dict] | str:
     """30 日以上使っていない会話のフォルダをロックを持って調べる。パスの形ごとの候補（無ければ空）か、外した理由名。"""
     key = chat["chat_key"]
     try:
@@ -455,7 +450,7 @@ def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[st
             for form in conversation_folders.project_forms(project):
                 folder = _locate(kind, project, key, form, existing)
                 if folder is not None:
-                    found.append(_conversation_candidate(kind, chat, form, folder))
+                    found.append(_conversation_candidate(kind, chat, form, folder, measure))
             return found
     except session_lock.SessionBusy:
         return "conversation_busy"
@@ -467,7 +462,7 @@ def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[st
         return "folder_unreadable"
 
 
-def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict], list[dict]]:
+def _scan_conversations(project: Path, now: datetime, log: _Recorder, measure: bool) -> tuple[list[dict], list[dict]]:
     """規則 5。日時の条件で外したもの・フォルダが無いものは数が多いので、種別ごとの件数で残す。
 
     1 つの会話に複数のフォルダがありうるので、候補はフォルダごと。
@@ -493,7 +488,11 @@ def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[l
             else:
                 # 置き場は 30 日以上使っていない会話があるときだけ引く（引くと使い捨てのフォルダを作って消すため）
                 folders = folders if folders is not None else _folders_before()
-                found = folders if isinstance(folders, str) else _inspect_conversation(project, kind, chat, folders[1])
+                found = (
+                    folders
+                    if isinstance(folders, str)
+                    else _inspect_conversation(project, kind, chat, folders[1], measure)
+                )
             if isinstance(found, str):
                 path = (history_reldir(kind) / history_name(key)).as_posix()
                 ident = f"r{CONVERSATION}:{kind}:{key}"
@@ -565,6 +564,7 @@ def scan(
     log: RunLog,
     now: datetime | None = None,
     on_scanned: Callable[[str, tuple[int, ...], list[dict]], None] | None = None,
+    measure: bool = True,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """候補と、外したもの（名前と理由）と、調べられなかった単位を返し、RunLog に残す。何も消さない。
 
@@ -573,13 +573,14 @@ def scan(
     失敗した単位は ``groom_scan_failed`` に残して ``{unit, rules, reason}`` で返し、ほかの単位の候補は返す
     （Issue #350）。
     戻り値と RunLog の行の順は、終わった順によらず単位の順に決まる。
+    ``measure`` が偽（自動整備）なら候補の容量を測らず、``size_bytes`` を持たない（Issue #588）。
     """
     now = now or datetime.now()
     recorders = {unit: _Recorder(log) for unit, _ in _UNITS}
     scanners: dict[str, Callable[[], _Scanned]] = {
-        "sessions": lambda: _scan_sessions(project),
-        "logs": lambda: _scan_logs(project, now, recorders["logs"]),
-        "conversations": lambda: _scan_conversations(project, now, recorders["conversations"]),
+        "sessions": lambda: _scan_sessions(project, measure),
+        "logs": lambda: _scan_logs(project, now, recorders["logs"], measure),
+        "conversations": lambda: _scan_conversations(project, now, recorders["conversations"], measure),
     }
     rules = dict(_UNITS)
     outcomes: dict[str, tuple[_Scanned | Exception, int]] = {}
@@ -634,8 +635,8 @@ def scan(
     return candidates, excluded, failed
 
 
-def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
-    """固定した親フォルダの中の ``name`` を消し、消した論理サイズを返す。"""
+def _delete(project: Path, parent: Path, name: str, *, directory: bool, measure: bool) -> int | None:
+    """固定した親フォルダの中の ``name`` を消し、消した論理サイズを返す。``measure`` が偽なら測らず ``None``。"""
     with pinned_directory(project, parent) as (folder, fd):
         target = folder / name
         info = target.lstat() if os.name == "nt" else os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -643,7 +644,7 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
             raise GroomError("linked_entry")
         if directory != stat.S_ISDIR(info.st_mode):
             raise GroomError("unexpected_entry_type")
-        size = _size(target)
+        size = _size(target) if measure else None
         if not directory:
             if os.name == "nt":
                 os.unlink(target)
@@ -661,7 +662,14 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
     return size
 
 
-def _apply_conversation(project: Path, entry: dict, target: tuple[str, ...], now: datetime) -> tuple[str, dict]:
+def _deleted(entry: dict, path: str, size: int | None) -> tuple[str, dict]:
+    """削除の記録。測っていなければ ``size_bytes`` を持たない（0 と書かない。Issue #588）。"""
+    return "deleted", {**entry, "path": path} | ({} if size is None else {"size_bytes": size})
+
+
+def _apply_conversation(
+    project: Path, entry: dict, target: tuple[str, ...], now: datetime, measure: bool
+) -> tuple[str, dict]:
     """規則 5 の 1 候補（``_target`` が読んだ種別・鍵・パスの形）。会話を読み直し、引き直したフォルダを消す。"""
     kind, key, form = target
     folders = _folders_before()
@@ -680,14 +688,14 @@ def _apply_conversation(project: Path, entry: dict, target: tuple[str, ...], now
             path = folder.name
             if folder.parent != parent:
                 return "kept", {**entry, "reason": "path_not_allowed"}
-            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True)
+            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True, measure=measure)
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "conversation_busy"}
     except (_SessionTmpUnavailable, click.ClickException):
         return "kept", {**entry, "reason": "session_tmp_unavailable"}
     except (OSError, ValueError, RuntimeError) as exc:
         return _failed(entry, path, exc, Path(long_path(parent)))
-    return "deleted", {**entry, "path": path, "size_bytes": size}
+    return _deleted(entry, path, size)
 
 
 def _failure_reason(exc: BaseException) -> str:
@@ -715,7 +723,7 @@ def _apply_one(
     if automatic and RULES[rule].unit != "sessions" and (hold := _auto_hold(project, rule, target, now)):
         return "kept", {**entry, "reason": hold}
     if rule == CONVERSATION:
-        return _apply_conversation(project, entry, target, now)
+        return _apply_conversation(project, entry, target, now, not automatic)
     return _apply_local(project, entry, rule, target, now, names, automatic)
 
 
@@ -736,7 +744,7 @@ def _apply_local(
             state = names.state(base, _parent(rule, key), name, now)
             if state is not None:
                 return "kept", {**entry, "reason": state}
-            size = _delete(base, _parent(rule, key), name, directory=True)
+            size = _delete(base, _parent(rule, key), name, directory=True, measure=not automatic)
         else:
             # 無い会議のロックは取らない（取るとロックファイルが残る。ロックファイルは消さない仕様）。
             if not os.path.lexists(project / _parent(rule, key)):
@@ -747,12 +755,14 @@ def _apply_local(
                     state = _auto_hold(project, rule, target, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
-                size = _delete(project, _parent(rule, key), name, directory=RULES[rule].directory)
+                size = _delete(
+                    project, _parent(rule, key), name, directory=RULES[rule].directory, measure=not automatic
+                )
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "session_busy"}
     except (OSError, ValueError, RuntimeError) as exc:
         return _failed(entry, path, exc, project)
-    return "deleted", {**entry, "path": path, "size_bytes": size}
+    return _deleted(entry, path, size)
 
 
 def apply(
@@ -765,8 +775,8 @@ def apply(
 ) -> dict:
     """選ばれた id だけを、形と条件を調べ直してから消す。同じ id は入力の順で 1 回。``only`` が空なら何も消さない。
 
-    ``automatic`` は自動整備の適用で、自動で消してよいか（``_auto_hold``）も調べ直す。
-    会議フォルダの規則はロックの下で調べる。
+    ``automatic`` は自動整備の適用で、自動で消してよいか（``_auto_hold``）も調べ直す。容量は測らず、
+    結果は ``freed_bytes`` を持たない（Issue #588）。会議フォルダの規則はロックの下で調べる。
     """
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
@@ -779,6 +789,8 @@ def apply(
         log.event_sync(
             events[outcome], stage=_STAGE, level="error" if outcome == "failed" else "info", **record, **_where(record)
         )
+    if automatic:
+        return {**report, "logs_listed": names.listed}
     freed_bytes = sum(item["size_bytes"] for item in report["deleted"])
     return {**report, "freed_bytes": freed_bytes, "logs_listed": names.listed}
 
@@ -861,11 +873,16 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
 def automatic(
     project: Path, log: RunLog, *, clock: Callable[[], datetime], execute_if: Callable[[Path], bool] | None = None
 ) -> bool:
-    """案件ロック下で自動整理の対象があるかを返す。execute_if 省略時は走査だけで終える。"""
+    """案件ロック下で自動整理の対象があるかを返す。execute_if 省略時は走査だけで終える。
+
+    要否判定から削除まで容量を測らない（Issue #588）。実行したときは、自動で消さずに残した候補も ``kept`` に数えて
+    ``groom_applied`` を残す（消すものが無くても）。
+    """
     try:
         now = clock().replace(tzinfo=None)
-        candidates, _, _ = scan(project, log=log, now=now)
+        candidates, _, _ = scan(project, log=log, now=now, measure=False)
         selected = []
+        held: list[dict] = []
         for item in candidates:
             rule, target = _target(project, item["id"])
             if rule is None or target is None:
@@ -875,14 +892,14 @@ def automatic(
             if reason is None:
                 selected.append(item["id"])
             else:
-                log.event_sync("groom_kept", stage=_STAGE, id=item["id"], rule=item["rule"], reason=reason)
+                held.append({"id": item["id"], "rule": item["rule"], "reason": reason})
+                log.event_sync("groom_kept", stage=_STAGE, **held[-1])
         if execute_if is None:
             return bool(selected) or bool(usage.expired(project, clock()))
         if not execute_if(project):
             return bool(selected)
-        if selected:
-            report = apply(project, tuple(selected), log=log, now=clock().replace(tzinfo=None), automatic=True)
-            _log_applied(log, report)
+        report = apply(project, tuple(selected), log=log, now=clock().replace(tzinfo=None), automatic=True)
+        _log_applied(log, {**report, "kept": held + report["kept"]})
         expired = usage.expired(project, clock(), delete=True)
         return bool(selected or expired)
     except (OSError, ValueError, session_lock.SessionLockError, GroomError) as exc:
@@ -891,17 +908,10 @@ def automatic(
 
 
 def _log_applied(log: RunLog, report: dict) -> dict[str, int]:
-    """手動・自動ともに同じ指標でローカルの削除結果を残す。"""
+    """手動・自動ともに同じ指標でローカルの削除結果を残す。測っていない ``freed_bytes``（自動）は書かない。"""
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
-    log.event_sync(
-        "groom_applied",
-        stage=_STAGE,
-        deleted=counts["deleted"],
-        kept=counts["kept"],
-        failed=counts["failed"],
-        freed_bytes=report["freed_bytes"],
-        logs_listed=report["logs_listed"],
-    )
+    freed = {"freed_bytes": report["freed_bytes"]} if "freed_bytes" in report else {}
+    log.event_sync("groom_applied", stage=_STAGE, **counts, **freed, logs_listed=report["logs_listed"])
     return counts
 
 

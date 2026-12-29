@@ -134,8 +134,20 @@ def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
         assert not groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
 
 
+def _forbid_size(monkeypatch) -> None:
+    """容量集計を呼ぶと失敗させる（自動整備は容量を測らない。Issue #588）。"""
+
+    def measured(path):
+        raise AssertionError(f"_size called: {path}")
+
+    monkeypatch.setattr(groom, "_size", measured)
+
+
 def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_failure(tmp_path, monkeypatch):
-    """Issue #567 AC-1（未設定）: 会議から 30 日以上の録音・途中経過だけ消え、新しい会議は残る。失敗は数で残す。"""
+    """Issue #567 AC-1（未設定）: 会議から 30 日以上の録音・途中経過だけ消え、新しい会議は残る。失敗は数で残す。
+
+    Issue #588: 要否判定・削除・保持・一部失敗のどれでも容量集計を呼ばず、バイト数を 0 とも記録しない。
+    """
     isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
     project, ts = _fixture(tmp_path, now)
@@ -144,12 +156,13 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     sessions = project / ".doggies/sessions"
     delete = groom._delete
 
-    def fail_one(root, parent, name, *, directory):
+    def fail_one(root, parent, name, **kwargs):
         if parent.name == ts["c"]:
             raise PermissionError()
-        return delete(root, parent, name, directory=directory)
+        return delete(root, parent, name, **kwargs)
 
     monkeypatch.setattr(groom, "_delete", fail_one)
+    _forbid_size(monkeypatch)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: False)
         assert (sessions / ts["a"] / "audio.wav").exists()
@@ -168,9 +181,19 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     path = next(project_logs(project).glob("doberman/*-patrol-all/events.jsonl"))
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     summary = next(e["payload"] for e in events if e["event"] == "groom_applied")
-    assert summary["deleted"] > 0 and summary["failed"] == 1 and summary["freed_bytes"] > 0
     kept = {e["payload"]["id"]: e["payload"]["reason"] for e in events if e["event"] == "groom_kept"}
     assert kept[f"r3:{ts['b']}:audio.wav"] == kept[f"r1:{ts['e']}:onsite.wav"] == "too_recent"
+    deleted = [e["payload"] for e in events if e["event"] == "groom_deleted"]
+    failed = [e["payload"] for e in events if e["event"] == "groom_delete_failed"]
+    # 削除・保持・失敗の件数と理由は残し、測っていないバイト数は欄ごと出さない（Issue #588）。
+    assert summary["deleted"] == len(deleted) > 0 and summary["failed"] == len(failed) == 1
+    assert summary["kept"] == len(kept) > 0  # 要否判定と実行で同じ候補を 1 回ずつ残す。実行の数は重複しない
+    assert failed[0]["id"] == f"r3:{ts['c']}:audio.wav" and failed[0]["reason"] == "PermissionError"
+    assert {item["rule"] for item in deleted} == {2, 3, 4, 5}
+    assert "freed_bytes" not in summary and not [item for item in deleted if "size_bytes" in item]
+    assert not [e for e in events if e["event"] == "groom_candidate" and "size_bytes" in e["payload"]]
+    doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project)])
+    assert doctor.exit_code in (0, 1) and "groom_applied" in doctor.output and "PermissionError" in doctor.output
 
 
 def test_patrol_groom_keeps_every_recording_when_the_setting_is_off(tmp_path, monkeypatch):
@@ -183,6 +206,7 @@ def test_patrol_groom_keeps_every_recording_when_the_setting_is_off(tmp_path, mo
     project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
     sessions = project / ".doggies/sessions"
     before = {path for path in sessions.rglob("*")}
+    _forbid_size(monkeypatch)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
     assert {path for path in sessions.rglob("*") if ".lock" not in path.name} >= before
@@ -1671,3 +1695,35 @@ def test_running_and_starting_runs_are_kept_by_scan_and_patrol(tmp_path):
     }
     _patrol(project, _NOW)
     assert active.is_dir() and starting.is_dir() and unreadable.is_dir()
+
+
+def test_manual_groom_reports_known_sizes_in_scan_and_apply(tmp_path):
+    """Issue #588: 手動は今までどおり、候補別の容量・合計・削除結果の freed_bytes・表示が実際の大きさと一致する。"""
+    now = datetime.now()
+    project = tmp_path / "project"
+    session = _session(project, _ts(now, 40), minutes=False, audio=False)
+    (session / "audio.wav").write_bytes(b"a" * 1_500_000)
+    (session / "onsite.wav").write_bytes(b"o" * 250_000)
+    (session / "transcription/abc").mkdir(parents=True)
+    (session / "transcription/abc/part-0.json").write_bytes(b"t" * 40_000)
+    (session / "transcription/part-1.json").write_bytes(b"t" * 10_000)
+    run = _done(_run(project, "husky", f"{_ts(now, 31)}-status", size=200_000))
+    run_size = 200_000 + (run / "summary.json").stat().st_size
+    expected = {
+        f"r1:{session.name}:onsite.wav": 250_000,
+        f"r2:{session.name}:transcription": 50_000,
+        f"r3:{session.name}:audio.wav": 1_500_000,
+        f"r4:husky:{run.name}": run_size,
+    }
+    code, payload = _groom(project)
+    assert code == 0
+    sizes = {item["id"]: item["size_bytes"] for item in payload["candidates"]}
+    assert {ident: sizes[ident] for ident in expected} == expected
+    assert payload["total_bytes"] == sum(sizes.values())
+    text = CliRunner().invoke(cli, ["doberman", "groom", str(project)]).output
+    assert f"r3:{session.name}:audio.wav  1.5 MB" in text
+    code, report = _groom(project, *expected)
+    assert code == 0 and {item["id"]: item["size_bytes"] for item in report["deleted"]} == expected
+    assert report["freed_bytes"] == sum(expected.values())
+    applied = [e["payload"] for e in _events(project) if e["event"] == "groom_applied"][-1]
+    assert applied["freed_bytes"] == sum(expected.values())
