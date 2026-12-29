@@ -535,40 +535,13 @@ async def test_doberman_points_to_a_fork_when_the_session_is_lost_on_open(tmp_pa
 # --- 会話の作成元（Issue #383） ----------------------------------------------------------------------
 
 
-def test_client_id_is_made_once_and_kept(tmp_path):
-    config = tmp_path / "config"
-    first = history.client_id(config)
-    assert history.CLIENT_ID.fullmatch(first)
-    assert history.client_id(config) == first  # 再起動しても同じ
-    assert [p.name for p in config.iterdir()] == [history.CLIENT_ID_FILE]  # 一時ファイルを残さない
+def test_broken_client_id_warns_without_stopping_chat(tmp_path, monkeypatch):
+    from doggies.services import local_identity
 
-
-def test_client_id_converges_when_started_together(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    config = tmp_path / "config"
-    with ThreadPoolExecutor(8) as pool:
-        ids = set(pool.map(lambda _: history.client_id(config), range(16)))
-    assert len(ids) == 1
-    assert [p.name for p in config.iterdir()] == [history.CLIENT_ID_FILE]
-
-
-def test_broken_client_id_is_not_remade(tmp_path):
-    config = tmp_path / "config"
-    config.mkdir()
-    (config / history.CLIENT_ID_FILE).write_text("", "ascii")  # 書き込み途中で止まった旧い形など
-    with pytest.raises(ValueError, match="client_id_invalid"):
-        history.client_id(config)
-    assert (config / history.CLIENT_ID_FILE).read_text("ascii") == ""
+    monkeypatch.setattr(local_identity, "user_config_dir", lambda home: tmp_path)
+    (tmp_path / "client-id").write_text("", "ascii")
     warnings: list[str] = []
-    import doggies.paths
-
-    original = doggies.paths.user_config_dir
-    try:
-        doggies.paths.user_config_dir = lambda home=None: config  # type: ignore[assignment]
-        assert history.host_client_id(warnings.append) is None
-    finally:
-        doggies.paths.user_config_dir = original  # type: ignore[assignment]
+    assert history.host_client_id(warnings.append) is None
     assert warnings and "client_id_invalid" in warnings[0]
 
 

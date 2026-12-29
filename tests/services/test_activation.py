@@ -246,6 +246,7 @@ def test_default_usage_name_matches_index(key, tmp_path, monkeypatch, alias):
 def test_alias_is_only_for_aggregation(key, tmp_path, monkeypatch, field):
     from doggies.commands import conversation_history
     from doggies.commands.index.files import owner_name
+    from doggies.services import local_identity
 
     first = record_of("member-a")
     first["alias"]["future"] = {"label": "extra"}
@@ -267,7 +268,7 @@ def test_alias_is_only_for_aggregation(key, tmp_path, monkeypatch, field):
         assert status["allowed"] and status["files"][0]["accounts_count"] == 2
         assert "member-a" not in json.dumps(status)
         owners.append(owner_name())
-        clients.append(conversation_history.client_id(home / ".doggies/config"))
+        clients.append(local_identity.client_id(home=home))
     assert owners[0] != owners[1]
     record = {"client_id": clients[0], "backend": "claude"}
     assert conversation_history.fork_reason(record, client=clients[0], backend="claude") is None
