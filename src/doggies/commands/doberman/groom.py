@@ -29,10 +29,10 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 （次に開くと発言履歴から作り直す。Issue #371）。
 走査で会話用フォルダを引くと無ければ作られるので、引く前に無かったフォルダは空のまま消し、候補にしない。
 
-「議事録ができている」は会議フォルダの ``.post-meeting-result.json`` の ``minutes_rel`` が、プロジェクト内の
-実在するファイルを指すこと。指す先に無ければ、``patrol`` が月・年のフォルダへ移した（#3205）とみなし、
-``Minutes/`` 以下に同じ名前がちょうど 1 件あるときだけ議事録ありとする（Shepherd の #3223 と同じ規則）。
-Shepherd のコードは import せず、このファイルを自分で読む（犬同士はファイルで結合する）。
+会議フォルダの規則 1〜3 は、調査・手動の削除では対象の種類と安全則だけで決め、議事録や文字起こしは読まない
+（Issue #567）。保存期間は自動整備だけが守る: 案件の設定 ``doberman.auto_delete_recordings`` が ON（未設定を含む）で、
+会議の日時から 30 日以上経ったものだけを消す（``_auto_hold``）。外したものは ``groom_kept`` の ``permission_required``
+（設定が OFF）か ``too_recent`` で残す。自動の適用も会議のロックの下でこの条件を調べ直す。
 経過日数はフォルダ名の日時で数え、更新日時は使わない（同期後はあてにならない）。日数と件数は設定項目にしない。
 
 ## 安全則
@@ -70,7 +70,6 @@ from __future__ import annotations
 
 import contextvars
 import errno as errno_module
-import functools
 import json
 import os
 import re
@@ -78,8 +77,6 @@ import shutil
 import stat
 import sys
 import time
-import wave
-from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -95,14 +92,12 @@ from doggies.commands.doberman.groom_rules import (
     CONVERSATION,
     LEGACY_LOG,
     LOCAL_LOG,
-    OLD_RECORDING,
     RULES,
     SAFE,
     TS,
     MIN_AGE,
     stamp_from_name,
 )
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.session_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
 from doggies.services.runlog import RunLog
@@ -241,92 +236,36 @@ def _size(path: Path) -> int:
     return sum(_size(child) for child in path.iterdir())
 
 
-def _archived_minutes(project: Path) -> Counter[str]:
-    """``Minutes/`` 以下の議事録の名前ごとの件数（patrol が移した議事録を名前で引くため）。"""
-    return Counter(path.name for path in _minutes_files(project / MINUTES_RELDIR, project))
+def _entry_state(session: Path, rule: int, name: str) -> str | None:
+    """会議フォルダの 1 エントリを消してよい形か。だめなら理由名。議事録・文字起こしは読まない（Issue #567）。"""
+    target = session / name
+    if is_reparse_point(session) or is_reparse_point(target):
+        return "linked_entry"
+    if not target.exists():
+        return "missing"
+    if target.is_dir() != RULES[rule].directory:
+        return "unexpected_entry_type"
+    return None
 
 
-class _SessionChecks:
-    """1 つの会議の合成録音・議事録・文字起こしを、要ったときに各 1 回だけ確かめる（Issue #365）。
+def _auto_hold(project: Path, rule: int, key: str, now: datetime) -> str | None:
+    """自動整備がこの対象を残す理由名。消してよければ None。自動で消すかの判断はここだけで決める（Issue #567）。
 
-    同期フォルダでは読むたびに取得を待ちうるので、同じ会議の対象どうしで答えを共有する。調査の間だけ持ち、
-    保存しない。適用は対象ごとに新しく作り、会議のロックの下で調べ直す。``archived`` は移した議事録の件数を返す
-    （調査は全体で 1 回だけ数えたものを渡す）。
+    ``key`` は ``_target`` が読んだ会議か犬の名前。``auto_policy`` が manual なら ``manual_only``。
+    recording_retention は、案件の設定が OFF なら ``permission_required``、会議の日時が読めないか 30 日未満なら
+    ``too_recent``。
     """
-
-    def __init__(self, project: Path, session: Path, archived: Callable[[], Counter[str]] | None = None) -> None:
-        self._project, self._session = project, session
-        self._archived = archived or functools.partial(_archived_minutes, project)
-
-    @functools.cached_property
-    def mixed_audio(self) -> str | None:
-        path = self._session / "audio.wav"
-        if is_reparse_point(path) or not path.is_file():
-            return "mixed_audio_missing"
-        try:
-            with wave.open(str(path), "rb") as source:
-                frames = source.getnframes()
-        except (OSError, wave.Error, EOFError):
-            return "mixed_audio_incomplete"
-        return None if frames > 0 else "mixed_audio_incomplete"
-
-    @functools.cached_property
-    def minutes_done(self) -> bool:
-        """``minutes_rel`` を実体解決して、プロジェクト内の通常ファイルを指すか。"""
-        sidecar = self._session / ".post-meeting-result.json"
-        if is_reparse_point(sidecar) or not sidecar.is_file():
-            return False
-        try:
-            payload = json.loads(sidecar.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        rel = payload.get("minutes_rel") if isinstance(payload, dict) else None
-        if not isinstance(rel, str) or not rel:
-            return False
-        root = self._project.resolve()
-        target = (root / rel).resolve()
-        try:
-            if target.is_relative_to(root) and stat.S_ISREG(target.stat().st_mode):
-                return True
-        except OSError:
-            pass
-        # patrol が月・年のフォルダへ移した（#3205）。同じ名前がちょうど 1 件なら使う（Shepherd の #3223 と同じ）。
-        return self._archived()[Path(rel).name] == 1
-
-    @functools.cached_property
-    def transcript_present(self) -> bool:
-        """空白以外の文字があるか。全体を読む（後ろの文字コード異常を見落として候補を広げない）。"""
-        path = self._session / "transcript.txt"
-        if is_reparse_point(path):
-            return False
-        try:
-            return bool(path.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            return False
-
-    def state(self, rule: int, name: str, now: datetime) -> str | None:
-        """会議フォルダの 1 エントリが規則 ``rule`` の候補になれるか。なれなければ理由名。規則 3・7 は日数が先。"""
-        session = self._session
-        target = session / name
-        if is_reparse_point(session) or is_reparse_point(target):
-            return "linked_entry"
-        if not target.exists():
-            return "missing"
-        if target.is_dir() != RULES[rule].directory:
-            return "unexpected_entry_type"
-        if rule == 1:
-            return self.mixed_audio
-        if rule in (3, OLD_RECORDING):
-            stamp = stamp_from_name(session.name)
-            if stamp is None or now - stamp < MIN_AGE:
-                return "too_recent"
-        if rule == OLD_RECORDING:
-            return None
-        if not self.minutes_done:
-            return "minutes_missing"
-        if rule == 3 and not self.transcript_present:
-            return "transcript_empty"
+    policy = RULES[rule].auto_policy
+    if policy == "manual":
+        return "manual_only"
+    if policy == "automatic":
         return None
+    if project_settings.get_value(project, "doberman.auto_delete_recordings") not in (None, "true"):
+        return "permission_required"
+    stamp = stamp_from_name(key)
+    if stamp is None or now - stamp < MIN_AGE:
+        return "too_recent"
+    return None
 
 
 def _session_busy(project: Path, ts: str) -> str | None:
@@ -360,7 +299,7 @@ def _session_targets(session: Path) -> list[tuple[int, str]]:
     return targets
 
 
-def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]]:
+def _scan_sessions(project: Path) -> tuple[list[dict], list[dict]]:
     root = project / SESSIONS_DIR
     candidates: list[dict] = []
     excluded: list[dict] = []
@@ -368,7 +307,6 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
         return [], [{"path": SESSIONS_DIR.as_posix(), "reason": "linked_entry"}]
     if not root.is_dir():
         return [], []
-    archived = functools.cache(functools.partial(_archived_minutes, project))  # 要ったときに全体で 1 回（Issue #365）
     for session in sorted(root.iterdir()):
         rel = f"{SESSIONS_DIR.as_posix()}/{session.name}"
         if is_reparse_point(session):
@@ -379,7 +317,7 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
         if not _SESSION_NAME.fullmatch(session.name) or stamp_from_name(session.name) is None:
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
-        found, skipped = _scan_session(project, session, now, archived)
+        found, skipped = _scan_session(project, session)
         excluded += skipped
         # ロックは候補を持つ会議だけ確かめる（確かめるとロックファイルができ、ロックファイルは消さない仕様のため）。
         busy = _session_busy(project, session.name) if found else None
@@ -390,23 +328,17 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
     return candidates, excluded
 
 
-def _scan_session(
-    project: Path, session: Path, now: datetime, archived: Callable[[], Counter[str]]
-) -> tuple[list[dict], list[dict]]:
-    """1 つの会議フォルダの候補と、外したもの。"""
+def _scan_session(project: Path, session: Path) -> tuple[list[dict], list[dict]]:
+    """1 つの会議フォルダの候補と、外したもの。日数は数えない（保存期間は自動整備だけが守る。Issue #567）。"""
     found: list[dict] = []
     excluded: list[dict] = []
-    checks = _SessionChecks(project, session, archived)
     for rule, name in _session_targets(session):
         path = f"{SESSIONS_DIR.as_posix()}/{session.name}/{name}"
         # ロックを取る前に外す（ロックを取るとロックファイルが残るため）。判断は削除と同じ ``_target``。
         if _target(project, _ident(rule, session.name, name))[1] is None:
             excluded.append({"rule": rule, "path": path, "reason": "unrecognized_name"})
             continue
-        state = checks.state(rule, name, now)
-        # 規則 1・3 から外れた録音も、30 日以上経っていれば規則 7 の候補にする（Issue #532）。
-        if state is not None and rule in (1, 3) and checks.state(OLD_RECORDING, name, now) is None:
-            rule, state = OLD_RECORDING, None
+        state = _entry_state(session, rule, name)
         if state is None:
             found.append(_candidate(project, rule, session.name, name))
         else:
@@ -643,7 +575,7 @@ def scan(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """候補と、外したもの（名前と理由）と、調べられなかった単位を返し、RunLog に残す。何も消さない。
 
-    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3・7 で 1 回だけたどる）を並行に進める（#3607）。
+    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3 で 1 回だけたどる）を並行に進める（#3607）。
     ``on_scanned`` は単位が終わった順に、呼び手のスレッドで（単位の名前, 規則, その単位の候補）で呼ぶ。
     失敗した単位は ``groom_scan_failed`` に残して ``{unit, rules, reason}`` で返し、ほかの単位の候補は返す
     （Issue #350）。
@@ -652,7 +584,7 @@ def scan(
     now = now or datetime.now()
     recorders = {unit: _Recorder(log) for unit, _ in _UNITS}
     scanners: dict[str, Callable[[], _Scanned]] = {
-        "sessions": lambda: _scan_sessions(project, now),
+        "sessions": lambda: _scan_sessions(project),
         "logs": lambda: _scan_logs(project, now, recorders["logs"]),
         "conversations": lambda: _scan_conversations(project, now, recorders["conversations"]),
     }
@@ -784,22 +716,31 @@ def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str
 
 
 def _apply_one(
-    project: Path, ident: str, now: datetime, ranks: groom_logs.RunRanks, confirmed: bool
+    project: Path, ident: str, now: datetime, ranks: groom_logs.RunRanks, confirmed: bool, automatic: bool
 ) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
     rule, target = _target(project, ident)
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
     if rule is None or target is None:
         return "kept", {**entry, "reason": "path_not_allowed"}
+    # 会議フォルダの規則はロックの下で調べる（``_apply_local``）。ほかはここで自動の条件を調べる。
+    if automatic and RULES[rule].unit != "sessions" and (hold := _auto_hold(project, rule, target[0], now)):
+        return "kept", {**entry, "reason": hold}
     if rule == retired_pages.RULE:
         return retired_pages.inspect_page(project, target[0], confirmed, ident)
     if rule == CONVERSATION:
         return _apply_conversation(project, entry, target, now)
-    return _apply_local(project, entry, rule, target, now, ranks)
+    return _apply_local(project, entry, rule, target, now, ranks, automatic)
 
 
 def _apply_local(
-    project: Path, entry: dict, rule: int, target: tuple[str, ...], now: datetime, ranks: groom_logs.RunRanks
+    project: Path,
+    entry: dict,
+    rule: int,
+    target: tuple[str, ...],
+    now: datetime,
+    ranks: groom_logs.RunRanks,
+    automatic: bool,
 ):
     key, name = target
     path = f"{_parent(rule, key).as_posix()}/{name}"
@@ -815,7 +756,9 @@ def _apply_local(
             if not os.path.lexists(project / _parent(rule, key)):
                 return "kept", {**entry, "reason": "missing"}
             with session_lock.acquire_meeting_lock(project, key):
-                state = _SessionChecks(project, project / _parent(rule, key)).state(rule, name, now)
+                state = _entry_state(project / _parent(rule, key), rule, name)
+                if state is None and automatic:  # 自動整備は保存期間もロックの下で調べ直す（Issue #567）
+                    state = _auto_hold(project, rule, key, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
                 size = _delete(project, _parent(rule, key), name, directory=RULES[rule].directory)
@@ -827,15 +770,25 @@ def _apply_local(
 
 
 def apply(
-    project: Path, only: tuple[str, ...], *, confirmed: bool = False, log: RunLog, now: datetime | None = None
+    project: Path,
+    only: tuple[str, ...],
+    *,
+    confirmed: bool = False,
+    log: RunLog,
+    now: datetime | None = None,
+    automatic: bool = False,
 ) -> dict:
-    """選ばれた id だけを、形と条件を調べ直してから消す。同じ id は入力の順で 1 回。``only`` が空なら何も消さない。"""
+    """選ばれた id だけを、形と条件を調べ直してから消す。同じ id は入力の順で 1 回。``only`` が空なら何も消さない。
+
+    ``automatic`` は自動整備の適用で、自動で消してよいか（``_auto_hold``）も調べ直す。
+    会議フォルダの規則はロックの下で調べる。
+    """
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
     events = {"deleted": "groom_deleted", "kept": "groom_kept", "failed": "groom_delete_failed"}
     ranks = groom_logs.RunRanks((log.dog, log.run_id))
     for ident in dict.fromkeys(only):
-        outcome, record = _apply_one(project, ident, now, ranks, confirmed)
+        outcome, record = _apply_one(project, ident, now, ranks, confirmed, automatic)
         report[outcome].append(record)
         # 会議・犬・実行の名前は RunLog にだけ足す（標準出力の envelope と同じ dict は変えない）。
         log.event_sync(
@@ -927,22 +880,25 @@ def automatic(
 ) -> bool:
     """案件ロック下で自動整理の対象があるかを返す。execute_if 省略時は走査だけで終える。"""
     try:
-        candidates, _, _ = scan(project, log=log, now=clock().replace(tzinfo=None))
-        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") in (None, "true")
+        now = clock().replace(tzinfo=None)
+        candidates, _, _ = scan(project, log=log, now=now)
         selected = []
         for item in candidates:
-            policy = RULES[item["rule"]].auto_policy
-            if policy == "automatic" or (policy == "recording_permission" and allowed):
+            rule, target = _target(project, item["id"])
+            if rule is None or target is None:
+                reason: str | None = "path_not_allowed"
+            else:
+                reason = _auto_hold(project, rule, target[0], now)
+            if reason is None:
                 selected.append(item["id"])
             else:
-                reason = "permission_required" if policy == "recording_permission" else "manual_only"
                 log.event_sync("groom_kept", stage=_STAGE, id=item["id"], rule=item["rule"], reason=reason)
         if execute_if is None:
             return bool(selected) or bool(usage.expired(project, clock()))
         if not execute_if(project):
             return bool(selected)
         if selected:
-            report = apply(project, tuple(selected), log=log, now=clock().replace(tzinfo=None))
+            report = apply(project, tuple(selected), log=log, now=clock().replace(tzinfo=None), automatic=True)
             _log_applied(log, report)
         expired = usage.expired(project, clock(), delete=True)
         return bool(selected or expired)

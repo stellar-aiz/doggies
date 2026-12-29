@@ -146,8 +146,11 @@ describe("ProjectSettingsDialog", () => {
     stubSettings("strategy")
     getProjectTypeMock.mockResolvedValue("strategy")
     render(<ProjectTypeProvider><Harness /></ProjectTypeProvider>)
-    const box = await screen.findByRole("checkbox", { name: /30日以上経った議事録のない録音/ })
+    const box = await screen.findByRole("checkbox", { name: "会議から30日以上経った録音を自動削除する" })
     expect(box.getAttribute("aria-checked")).toBe("true")
+    // 補足で対象範囲（途中経過も含む）と削除の影響が読める（Issue #567 AC-5）
+    const note = document.getElementById(box.getAttribute("aria-describedby") ?? "")
+    expect(note?.textContent).toMatch(/文字起こしの途中経過も含みます。削除すると録音から議事録を作り直せず、共有先からも消えます/)
     fireEvent.click(box)
     fireEvent.click(screen.getByText("保存"))
     await waitFor(() => expect(setProjectSettingMock).toHaveBeenCalledWith(expect.anything(), DIR, "doberman.auto_delete_recordings", "false"))
