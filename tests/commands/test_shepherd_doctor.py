@@ -797,9 +797,9 @@ def test_doctor_persona_declares_the_in_process_transcription_vocabulary():
 
 
 def test_minutes_lookup_vocabulary_is_documented():
-    """#3223: 議事録の探し直し ``minutes_lookup`` の ``outcome`` と list-recordings の stderr が doctor.md にある。"""
+    """#3223 / #568: ``minutes_lookup`` の ``outcome`` と、list-recordings の未議事録の条件が doctor.md にある。"""
     prompt = _doctor_knowledge()
-    for needle in ("minutes_lookup", "`moved`", "`ambiguous`", "`missing`", "同名の候補から選べません", "INDEX.md"):
+    for needle in ("minutes_lookup", "`moved`", "`ambiguous`", "`missing`", "議事録ファイルの実在は見ない", "INDEX.md"):
         assert needle in prompt, f"{needle} が doctor.md に無い"
 
 

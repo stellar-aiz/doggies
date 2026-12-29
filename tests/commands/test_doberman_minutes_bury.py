@@ -301,7 +301,8 @@ def test_ac11_recording_stays_minuted_after_the_move(tmp_path, monkeypatch):
     _patrol(tmp_path)
     entry = _recording_entry(session, tmp_path.resolve())
     assert entry is not None
-    assert entry["minutes_rel"] == f"{_MINUTES.as_posix()}/202610/20261014_1030_定例.md"
+    # Shepherd は成功の記録だけで議事録ありと判定し、移動先を探さない（stellar-aiz/doggies#568）
+    assert entry["minutes_rel"] == f"{_MINUTES.as_posix()}/20261014_1030_定例.md"
 
 
 def test_ac12_linked_month_folder_is_not_a_destination(tmp_path, monkeypatch):

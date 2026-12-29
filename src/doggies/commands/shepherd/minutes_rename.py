@@ -8,7 +8,7 @@ Bash を開けずに（stage の ``permission_policy: no_bash`` を維持した�
 なる（#1382 が「設計判断が要る」として分離した本体）。本モジュールは 1 操作でまとめて追随する:
 
 - ``.doggies/sessions/{ts}/.post-meeting-result.json`` の ``minutes_rel``
-  — 放置すると当該録音が desktop の「未議事録の記録」に再出現する
+  — 放置すると記録が実在しない議事録を指したままになる（「未議事録の記録」には戻らない。#568）
 - ``.doggies/sessions/{stem}/`` — 放置すると録音セッションとの対応が切れる
 - 同居する ``{stem}.pdf``（broadcast の PDF 化成果物）— 放置すると UI から見えない孤児が残る
 
@@ -163,7 +163,7 @@ def _rename_session_dir(project_dir: Path, old_stem: str, new_stem: str) -> str 
 
 
 def _update_post_meeting_sidecars(project_dir: Path, old_rel: str, new_rel: str) -> str | None:
-    """録音セッションの ``minutes_rel`` を新パスへ書き換える（「未議事録」への逆戻りを防ぐ）。"""
+    """録音セッションの ``minutes_rel`` を新パスへ書き換える（記録と議事録の対応を保つ）。"""
     updated = 0
     for sidecar in sorted((project_dir / SESSIONS_DIR).glob(f"*/{_SIDECAR_NAME}")):
         payload = _load_json_dict(sidecar)
