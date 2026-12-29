@@ -20,7 +20,7 @@ from doggies.services.runlog import HANDOFF_ENV, RunLog, current_runlog, merge_h
 
 
 def _read_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def test_directory_layout_is_dog_and_timestamp(tmp_path: Path) -> None:

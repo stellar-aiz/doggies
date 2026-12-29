@@ -120,7 +120,7 @@ def sign_app_shell(app: Path) -> None:
 @contextlib.contextmanager
 def locked(path: Path):
     """Exclusive inter-process lock held for the block (flock on POSIX, a 1-byte msvcrt lock on Windows)."""
-    with path.open("a+") as lock:
+    with path.open("a+", encoding="utf-8") as lock:
         if WINDOWS:
             import msvcrt
 

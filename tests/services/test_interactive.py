@@ -183,7 +183,7 @@ class TestEventLoop:
         # Real Rich Console works fine with Live in non-TTY; we use force_terminal=False.
         from rich.console import Console
 
-        return Console(file=open(os.devnull, "w"), force_terminal=False)
+        return Console(file=open(os.devnull, "w", encoding="utf-8"), force_terminal=False)
 
     def test_enter_confirms_current_index(self):
         with patch("doggies.services.interactive._read_key", side_effect=["\r"]):
