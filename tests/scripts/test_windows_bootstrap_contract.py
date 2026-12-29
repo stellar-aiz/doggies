@@ -302,6 +302,48 @@ def test_windows_powershell_scripts_parse(script: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is unavailable")
+@pytest.mark.parametrize(
+    ("action", "preset", "expected"),
+    [
+        ("Dev", "", "LOCAL/doggies-dev/target"),  # Issue #580 AC-1・AC-2: 短い共有の出力先
+        ("Dev", "D:/mine", "D:/mine"),  # AC-4: 設定済みの出力先は変えない
+        ("Build", "", ""),  # AC-3: release は既定の出力先のまま
+    ],
+)
+def test_windows_desktop_dev_builds_outside_the_worktree(
+    tmp_path: Path, action: str, preset: str, expected: str
+) -> None:
+    """Issue #580: 開発起動だけが、ビルド出力先をワークツリーの外の短い場所にし、その場所を表示する。"""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(DESKTOP_RUN, scripts / DESKTOP_RUN.name)
+    (tmp_path / "desktop").mkdir()
+    # 本物のスクリプトを、偽の npm・git・uv で動かす。main checkout の経路（git が .git を返す）を通す。
+    launch = rf"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Set-Variable -Name IsWindows -Value $true -Scope Local -Force
+function npm.cmd {{ Write-Output "npm $($args -join ' ') target=[$env:CARGO_TARGET_DIR]"; $global:LASTEXITCODE = 0 }}
+function git {{ Write-Output ".git"; $global:LASTEXITCODE = 0 }}
+function uv {{ Write-Output "uv target=[$env:CARGO_TARGET_DIR]"; $global:LASTEXITCODE = 0 }}
+& ./scripts/desktop-windows.ps1 -Action {action} 6>&1
+exit $LASTEXITCODE
+"""
+    done = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", launch],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        env={**os.environ, "LOCALAPPDATA": "LOCAL", "CARGO_TARGET_DIR": preset},
+    )
+    out = done.stdout.replace("\\", "/")
+    last = "uv" if action == "Dev" else "npm run tauri build"
+    assert f"{last} target=[{expected}]" in out
+    assert (f"desktop-dev: ビルド出力先: {expected}" in out) == (action == "Dev")  # AC-5
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is unavailable")
 def test_windows_systap_refreshes_only_when_needed(tmp_path: Path) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()

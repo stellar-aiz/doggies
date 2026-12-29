@@ -44,7 +44,9 @@ node node_modules/vite/bin/vite.js --port $url.Port --strictPort
 ```powershell
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ("tab-perf-" + [guid]::NewGuid())
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9649"
-$app = Start-Process .\desktop\src-tauri\target\debug\doggies-desktop.exe -PassThru
+# make desktop-dev のビルド出力先（起動時に「desktop-dev: ビルド出力先:」と表示される。Issue #580）
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:LOCALAPPDATA "doggies-dev\target" }
+$app = Start-Process (Join-Path $target "debug\doggies-desktop.exe") -PassThru
 $app.Id
 git rev-parse HEAD
 ```

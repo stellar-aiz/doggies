@@ -315,6 +315,8 @@ fresh checkoutでは`desktop/src-tauri/binaries/doggies`のonedir sidecarが未�
 
 Windows の `make desktop-dev` は録音ヘルパーも起動前に確認する。ヘルパーが古いか未配置ならビルドして `vendor/doggies-systap` に配置し、最新なら既存の exe を再利用する。更新に失敗した場合は Tauri の起動を中断する。
 
+Windows の `make desktop-dev` は、Rust のビルド出力先を `%LOCALAPPDATA%\doggies-dev\target` に置き、全ワークツリーで共有する（起動時に `desktop-dev: ビルド出力先:` と表示する）。深いワークツリーでは `link.exe` が 260 文字を超えるパスを開けず `LNK1104` で止まるためである。複数のワークツリーで同時にビルドすると、片方が終わるまでもう片方が待つ。別の場所に置くときは、起動前に `CARGO_TARGET_DIR` を設定する。`make desktop-build` の出力先は `desktop/src-tauri/target` のままである。
+
 Viteのdev watcherは`**/src-tauri/target/**`だけを監視対象外にし、WindowsでCargo生成DLLがlockedになっている場合の`EBUSY`を回避する。frontend TSX/CSSやTauri側のRust watcherは除外しない。Desktop起動成功とは別に、frontend HMRとRust source変更時のrebuildを確認する。
 
 ### E2Eとconfinementの受入
