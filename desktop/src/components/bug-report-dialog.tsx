@@ -26,20 +26,29 @@ function ReportForm({ project }: { project: { name: string; path: string } }) {
   const [address, setAddress] = useState("")
   const [body, setBody] = useState("")
   const [report, setReport] = useState<Report>()
+  const [selected, setSelected] = useState("")
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState("")
   const subject = uiT("Doggies の不具合報告")
   const data = report?.diagnostics
   const path = report?.path
 
-  async function prepare() {
+  async function prepare(run = selected) {
+    const digest = run === selected ? report?.digest : undefined
     setBusy(true)
     setNotice("")
     try {
-      const next = await prepareReport(project.path, report?.digest)
-      if (report && !next.path) setNotice(uiT("記録が更新されました。新しい内容を確認してください。"))
+      const next = await prepareReport(project.path, digest, run)
+      setSelected(run)
+      if (digest && !next.path) setNotice(uiT("記録が更新されました。新しい内容を確認してください。"))
       setReport(next)
     } catch {
+      setReport(undefined)
+      setSelected("")
+      if (run) {
+        setNotice(uiT("選択した実行を確認できません。送付内容を確認し、選び直してください。"))
+        return
+      }
       setNotice(uiT("診断情報を準備できませんでした。再試行するか、説明だけでメールを作成できます。"))
     } finally {
       setBusy(false)
@@ -77,8 +86,16 @@ function ReportForm({ project }: { project: { name: string; path: string } }) {
       </label>
       <div className="grid gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
         <strong>{uiT("添付する診断情報")}</strong>
-        <p className="text-xs text-muted-foreground">{uiT("この端末の環境と各犬の直近3回までの実行を確認できます。会話・資料・生ログは含みません。")}</p>
+        <p className="text-xs text-muted-foreground">{uiT("この端末の環境と各犬の実行を最大3件ずつ確認できます。会話・資料・生ログは含みません。")}</p>
         {data && <>
+          {!!report?.options?.length && <label className="grid gap-1">
+            {uiT("優先する実行（各犬3件まで）")}
+            <select className="w-full rounded border bg-background p-2" disabled={busy}
+              value={selected} onChange={e => void prepare(e.target.value)}>
+              <option value="">{uiT("自動（各犬の直近3件）")}</option>
+              {report.options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+            </select>
+          </label>}
           <div>Doggies {data.version} · {data.os} · Python {data.python}</div>
           {data.runs.length === 0 && <p>{uiT("実行記録がありません。環境情報のみ添付できます。")}</p>}
           {!data.runs.some(r => r.trace_frames?.length) && <p>{uiT("提供できるスタックトレースはありません。")}</p>}
@@ -99,7 +116,7 @@ function ReportForm({ project }: { project: { name: string; path: string } }) {
       {notice && <p role="status" className="text-sm">{notice}</p>}
       <DialogFooter className="flex-wrap">
         <DialogClose asChild><Button variant="outline">{uiT("キャンセル")}</Button></DialogClose>
-        {!path && <Button disabled={busy} onClick={prepare}>
+        {!path && <Button disabled={busy} onClick={() => void prepare()}>
           {busy ? uiT("準備中…") : report ? uiT("確認した内容で ZIP を作成") : uiT("送付内容を確認")}
         </Button>}
         {(path || notice) && <Button disabled={busy || !validRecipient(address) || !body.trim()} onClick={compose}>

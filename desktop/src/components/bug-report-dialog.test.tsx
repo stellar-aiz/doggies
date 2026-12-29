@@ -63,3 +63,24 @@ it("宛先に追加のヘッダーを指定できない", () => {
   expect(validRecipient("report@example.com?bcc=other@example.org")).toBe(false)
   expect(validRecipient("report@example.com\r\nBcc: injected")).toBe(false)
 })
+
+it("正常終了の実行も選び直せ、更新・削除時には説明を残して再確認する", async () => {
+  const options = [{ key: "chosen", label: "doberman · 2026-01-01 00:00:00 · chat" }]
+  const selected = { ...preview, options, digest: "new",
+    diagnostics: { ...diagnostics, runs: [{ dog: "doberman", status: "completed" }] } }
+  api.spawn.mockResolvedValueOnce({ ...preview, options }).mockResolvedValueOnce(selected)
+    .mockResolvedValueOnce({ ...selected, digest: "changed" }).mockRejectedValueOnce(new Error())
+  const user = await start()
+  await user.selectOptions(screen.getByRole("combobox"), "chosen")
+  expect(api.spawn.mock.calls[1][1]).toEqual(["doctor", "report", "--run", "chosen", "--", project.path])
+  await user.click(screen.getByText("ZIP の全項目を表示"))
+  expect(screen.getByText(/completed/)).toBeTruthy()
+  await user.click(screen.getByText("確認した内容で ZIP を作成"))
+  expect(api.spawn.mock.calls[2][1]).toEqual(["doctor", "report", "--run", "chosen", "--confirm", "new", "--", project.path])
+  expect(screen.getByRole("status").textContent).toContain("更新")
+  await user.click(screen.getByText("確認した内容で ZIP を作成"))
+  expect(screen.getByRole("status").textContent).toContain("選び直して")
+  expect(screen.getByDisplayValue("処理が止まる & ?")).toBeTruthy()
+  expect(screen.getByText("送付内容を確認")).toBeTruthy()
+  expect(api.open).not.toHaveBeenCalled()
+})

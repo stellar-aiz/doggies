@@ -11,7 +11,7 @@ from doggies.cli import cli
 from doggies.services.project_registry import add_project
 from doggies.services.runlog import RunLog
 from doggies.services.runlog_paths import project_logs
-from tests.link_fixtures import make_symlink
+from tests.link_fixtures import make_dir_link, make_symlink
 
 
 def _project(root: Path) -> Path:
@@ -21,8 +21,10 @@ def _project(root: Path) -> Path:
     return project
 
 
-def _report(project, confirm=None):
+def _report(project, confirm=None, run=None):
     args = ["doctor", "report", str(project)]
+    if run:
+        args.extend(["--run", run])
     if confirm:
         args.extend(["--confirm", confirm])
     result = CliRunner().invoke(cli, args)
@@ -98,3 +100,57 @@ def test_reject_unregistered_or_confined(tmp_path, monkeypatch):
     project = _project(tmp_path)
     monkeypatch.setenv("DOGGIES_IN_CONTAINER", "1")
     assert runner.invoke(cli, ["doctor", "report", str(project)]).exit_code != 0
+
+
+def test_prefer_older_chat_and_reconfirm(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    project = _project(tmp_path)
+    with pytest.raises(ValueError):
+        with RunLog(cwd=project, dog="doberman", run_kind="chat", started_at=datetime(2026, 1, 1)):
+            raise ValueError("秘密の会話")
+    for day in range(2, 5):
+        with RunLog(cwd=project, dog="doberman", run_kind="patrol-due", started_at=datetime(2026, 1, day)):
+            pass
+    auto = _report(project)
+    assert [r["status"] for r in auto["diagnostics"]["runs"]] == ["completed"] * 3
+    first, second, _, chat = auto["options"]
+    assert chat["label"] == "doberman · 2026-01-01 00:00:00 · chat"
+    key = chat["key"]
+    preview = _report(project, run=key)
+    assert [r["status"] for r in preview["diagnostics"]["runs"]] == ["failed", "completed", "completed"]
+    with ZipFile(_report(project, preview["digest"], key)["path"]) as archive:
+        content = archive.read("diagnostics.json").decode()
+    assert json.loads(content) == preview["diagnostics"]
+    for value in ("秘密", str(tmp_path), "20260101-000000-chat", key, chat["label"]):
+        assert value not in content
+    success = _report(project, run=first["key"])
+    assert _report(project, success["digest"], second["key"])["path"] is None
+
+
+def test_selected_run_changed_removed_or_outside_project(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    project = _project(tmp_path / "one")
+    other = _project(tmp_path / "two")
+    with RunLog(cwd=project, dog="husky", run_kind="chat") as log:
+        pass
+    key = _report(project)["options"][0]["key"]
+    preview = _report(project, run=key)
+    log.summary_path.write_text('{"status":"failed"}')
+    changed = _report(project, preview["digest"], key)
+    assert changed["path"] is None
+    assert changed["diagnostics"]["runs"][0]["status"] == "failed"
+    moved = tmp_path / "removed"
+    log.dir.rename(moved)
+
+    def rejected(target, selection):
+        args = ["doctor", "report", str(target), "--run", selection, "--confirm", changed["digest"]]
+        assert CliRunner().invoke(cli, args).exit_code != 0
+
+    rejected(project, key)
+    make_dir_link(log.dir, moved)
+    rejected(project, key)
+    rejected(other, key)
+    rejected(project, "../unknown")
+    assert not list(tmp_path.rglob("*.zip"))
