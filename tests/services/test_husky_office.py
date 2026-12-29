@@ -47,17 +47,23 @@ class TestDeniedShim:
         assert office_tools.find_office_tool(office_tools.RHODOPSIN) is None
 
 
+@pytest.fixture
+def launcher(isolated_office_tools, monkeypatch):
+    """Windows の shim 起動口の偽物。開発機に起動口の exe（``rust/doggies-shim`` のビルド）が在るかに依らせない。"""
+    launcher = isolated_office_tools / "vendor" / "doggies-shim" / "doggies-shim.exe"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(b"MZ fake launcher")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(office_tools, "shim_launcher_path", lambda: launcher)
+    return launcher
+
+
 class TestWindowsRhodopsinShim:
     """Windows の shim は起動口の exe ＋ 隣の起動内容ファイル（#2119 / #2900）。"""
 
     @pytest.fixture
-    def windows(self, isolated_office_tools, monkeypatch):
-        launcher = isolated_office_tools / "vendor" / "doggies-shim" / "doggies-shim.exe"
-        launcher.parent.mkdir(parents=True)
-        launcher.write_bytes(b"MZ fake launcher")
-        launcher.chmod(0o755)
+    def windows(self, launcher, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
-        monkeypatch.setattr(office_tools, "shim_launcher_path", lambda: launcher)
         return launcher
 
     def test_launcher_is_copied_under_the_tool_name_with_its_target(self, windows):
@@ -225,7 +231,7 @@ class TestRhodopsinShim:
         assert office_tools.find_office_tool(office_tools.RHODOPSIN) is None
         assert office_tools.office_tool_roots() == ()
 
-    def test_grant_and_path_carry_only_the_shim_dir(self, isolated_office_tools, supplied):
+    def test_grant_and_path_carry_only_the_shim_dir(self, isolated_office_tools, supplied, launcher):
         """grant と PATH は shim の置き場だけ（vendor/ は runtime root か own_asset_roots が担う）。 # [LOGIC] AC-4"""
         office_tools.ensure_office_shims()
 
@@ -272,7 +278,7 @@ class TestRhodopsinStatus:
         assert rhodopsin_tools.rhodopsin_supplied() is False
         assert rhodopsin_tools.rhodopsin_missing_reason() == rhodopsin_tools.RHODOPSIN_NOT_EXECUTABLE
 
-    def test_supplied_binary_reports_ready_with_the_render_probe(self, isolated_office_tools, monkeypatch):
+    def test_supplied_binary_reports_ready_with_the_render_probe(self, isolated_office_tools, monkeypatch, launcher):
         binary = install_office_tool(office_tools.paths.rhodopsin_vendor_dir(), office_tools.RHODOPSIN)
         monkeypatch.setattr(rhodopsin_tools, "rhodopsin_version_text", lambda: "rhodopsin 0.2.0")
         probe = {"state": office_tools.PROBE_OK, "fonts": ["Noto Sans JP"], "detail": "rc=0"}

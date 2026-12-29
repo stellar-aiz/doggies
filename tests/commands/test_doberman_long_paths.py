@@ -23,6 +23,7 @@ from doggies.cli import cli
 from doggies.commands.doberman import data_tags, minutes_bury, minutes_tags, records, tags, work_tags
 from doggies.commands.session_lock import pinned_directory
 from doggies.domain.common.ports import TurnResult
+from doggies.paths import long_path
 from doggies.services import confinement
 from doggies.utils.object_id import new_id
 
@@ -107,8 +108,9 @@ def _data_project(base: Path, tag_length: int, monkeypatch) -> Path:
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     folder = _SALES.rsplit("/", 1)[0]
     project = _deep(base, tag_length, os.path.join("2_Data", folder, "TAG.md"))
-    (project / "2_Data" / _SALES).parent.mkdir(parents=True)
-    (project / "2_Data" / _SALES).write_text("月,売上\n2026-10,120\n", encoding="utf-8")
+    sales = Path(long_path(project / "2_Data" / _SALES))  # 長いパスを有効にしていない PC でも作れる綴り
+    sales.parent.mkdir(parents=True)
+    sales.write_text("月,売上\n2026-10,120\n", encoding="utf-8")
     return project
 
 
@@ -150,8 +152,9 @@ def test_a_tag_md_that_cannot_be_replaced_is_unreadable_before_calling_the_llm(t
     project = tmp_path / "p"
     stem = os.path.abspath(project / "3_Work" / "20261101_0900_" / "TAG.md")
     work = "20261101_0900_" + "x" * (length - len(stem))
-    (project / "3_Work" / work).mkdir(parents=True)
-    (project / "3_Work" / work / "a.md").write_text("# a\n", encoding="utf-8")
+    folder = Path(long_path(project / "3_Work" / work))
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_text("# a\n", encoding="utf-8")
     found = work_tags.scan(project)
     assert found.units == [] and found.unreadable == [{"path": f"3_Work/{work}/", "reason": records.PATH_TOO_LONG}]
     assert not work_tags.needs_llm(project, 20)

@@ -38,7 +38,7 @@ from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman import tag as tag_rules
 from doggies.domain.doberman.maintenance import Maintenance
 from doggies.domain.doberman.tag import TAG_NAME
-from doggies.paths import is_link
+from doggies.paths import is_link, long_path
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
 
@@ -107,7 +107,8 @@ def _listing(folder: Path) -> list[str]:
     """作業フォルダの中のファイル（作業からの相対。ドットで始まるもの・``TAG.md``・リンクは除く）。
 
     版（``v{n}``）と ``outputs`` のフォルダを先に降り、件数の上限で成果物を落とさない。列挙できないフォルダが
-    あれば ``OSError`` を上げ、作業ごと読めないものにする（黙って飛ばさない、#3667）。
+    あれば ``OSError`` を上げ、作業ごと読めないものにする（黙って飛ばさない、#3667）。``folder`` は呼ぶ側が
+    読むための綴り（``paths.long_path``）にして渡す（ここでは綴りを決めない）。
 
     リンクかどうかは列挙で得たエントリの情報で判定し、1 件ずつ問い合わせ直さない（Box Drive などの同期フォルダでは
     1 件あたりの問い合わせが遅く、件数に比例して待たされる。Issue #208。``work_sources._names`` と同じエントリの判定）。
@@ -157,8 +158,10 @@ def scan(
         folder = root / place
         location = f"{WORK_RELDIR.as_posix()}/{place}/"
         data, reason = tags.read_file(folder / TAG_NAME)
+        # 作業の中を読むときだけの綴り（260 文字を超える場所も読める）。タグ・記録・長さの判定には使わない
+        inside = Path(long_path(folder))
         try:
-            names = [] if tags_only else _listing(folder)
+            names = [] if tags_only else _listing(inside)
         except OSError:
             reason = reason or "unreadable"
             names = []
@@ -178,7 +181,7 @@ def scan(
                 unreadable.append({"path": location, "reason": "unreadable"})
                 continue
 
-        def material(folder: Path = folder, names: list[str] = names, name: str = name) -> str:
+        def material(folder: Path = inside, names: list[str] = names, name: str = name) -> str:
             return f"作業フォルダ: {name}\n\n" + tags.folder_material(folder, names)
 
         unit = tags.read_unit(KIND, location, location.rstrip("/"), TAG_NAME, data, machine, material)

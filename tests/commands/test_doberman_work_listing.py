@@ -89,7 +89,8 @@ def test_ac5_long_paths_are_listed(tmp_path):
     deep = folder.joinpath(*parts) / "results.md"
     Path(paths.long_path(deep.parent)).mkdir(parents=True)
     Path(paths.long_path(deep)).write_text("# deep", encoding="utf-8")
-    assert work_tags._listing(work) == [deep.relative_to(work).as_posix()]
+    # 読むための綴りは呼ぶ側（``scan``）が決めて渡す
+    assert work_tags._listing(Path(paths.long_path(work))) == [deep.relative_to(work).as_posix()]
 
 
 def test_an_entry_that_cannot_be_checked_is_asked_again_and_kept_out(tmp_path, monkeypatch):

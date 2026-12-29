@@ -194,6 +194,7 @@ def test_ac10_existing_tag_keeps_status_project_fields_and_summary(project):
         (_new_tag().encode("utf-8") + b"a" * (256 * 1024), "too_large"),
         ("# 先頭の塊の無いメモ\n".encode(), "no_head"),
     ],
+    ids=["too_large", "no_head"],  # 大きな中身をテスト名に入れない（Windows の環境変数の上限を超える）
 )
 def test_issue106_large_or_headless_tag_is_reported_and_left_alone(project, data, problem):
     """Issue #106 AC-5・AC-6: 大きすぎる・先頭の塊の無い ``TAG.md`` は理由を返し、1 バイトも変えない。

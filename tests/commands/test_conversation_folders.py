@@ -34,8 +34,10 @@ def test_husky_identifier_matches_what_husky_uses(tmp_path, monkeypatch):
     monkeypatch.setattr(confinement, "conversation_session_tmp", lambda ident, **_: seen.append(ident))
     with RunLog(cwd=project, dog="husky", run_kind="delete-chat") as log:
         saved_conversations.delete_chat(log, project, "husky", key)
-    assert seen == [conversation_folders.conversation_id("husky", project, key)]
-    assert seen == [f"husky-session::{project}::{key}"]  # 既存の会話用フォルダを引ける形（#3461）
+    # Windows は desktop が渡す拡張長の形でも引く（``project_forms``）。先頭が、会話を始める側と同じ普通の形
+    forms = conversation_folders.project_forms(project).values()
+    assert seen == [conversation_folders.conversation_id("husky", form, key) for form in forms]
+    assert seen[0] == f"husky-session::{project}::{key}"  # 既存の会話用フォルダを引ける形（#3461）
 
 
 def test_doberman_identifier_matches_what_doberman_chats_use(tmp_path, monkeypatch):

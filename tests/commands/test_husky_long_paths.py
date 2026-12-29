@@ -244,6 +244,8 @@ def test_extended_spelling_is_used_only_where_files_are_opened():
     # 消すときだけ使う（プラン・RunLog にはフォルダの名前だけを残し、識別子の拡張長の形は綴りを自分で組む）。
     # 自動整備の入力の印と作業の一覧（#3667）: patrol_sources と work_sources はフォルダの列挙・stat にだけ使う。
     # 印のキー・RunLog・一覧には起点からの相対パスを出す（拡張長の接頭辞を出さない）。
+    # 作業フォルダの中の一覧と資料（Issue #575）: work_tags は作業の中の列挙と先頭の抜粋にだけ使う。一覧には作業からの
+    # 相対パスを出し、タグの読み書きと長さの判定は普通の綴りのまま。
     # 記録の読み書き（Issue #388）: pinned_files はファイルを開く・置き換える・一時ファイルを消すときだけ使う。
     # 会話の削除（Issue #412）: saved_conversations は会話用フォルダを固定して消すときだけ使う。
     assert users == [
@@ -251,6 +253,7 @@ def test_extended_spelling_is_used_only_where_files_are_opened():
         "commands/doberman/groom.py",
         "commands/doberman/patrol_sources.py",
         "commands/doberman/work_sources.py",
+        "commands/doberman/work_tags.py",
         "commands/pinned_files.py",
         "commands/saved_conversations.py",
         "paths.py",

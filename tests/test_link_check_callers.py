@@ -22,6 +22,7 @@ from doggies.commands.list_tree import _build_tree
 from doggies.commands.shepherd.listen_ipc import CHAT_READY_FILENAME, request_listen_chat
 from doggies.commands.shepherd.minutes_rename import MinutesRenameError, rename_minutes
 from doggies.domain.shepherd.minutes import iter_minutes
+from doggies.paths import long_path
 from doggies.services import tool_relay
 from doggies.services.connector_store import inspect_entry
 from doggies.services.llm.backend import BackendFailure
@@ -328,8 +329,8 @@ def test_junctions_are_links_for_the_callers_on_windows(tmp_path):
     with pytest.raises(OSError):
         tool_relay.RequestDir.open(tool_relay.relay_dir(session))
     deep = tmp_path / ("d" * 120) / ("e" * 120)
-    deep.mkdir(parents=True)
+    Path(long_path(deep)).mkdir(parents=True)  # 長いパスを有効にしていない PC でも作れる綴り
     long_junction = deep / ("j" * 30)
-    make_dir_link(long_junction, target)
+    make_dir_link(Path(long_path(long_junction)), target)
     assert len(str(long_junction)) > 260
     assert inspect_entry(long_junction).detail_code == "not_a_directory"

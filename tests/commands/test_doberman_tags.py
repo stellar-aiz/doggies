@@ -334,6 +334,7 @@ def test_old_eight_key_minutes_stay_byte_for_byte_and_are_reported(tmp_path: Pat
 @pytest.mark.parametrize(
     ("data", "reason"),
     [(b"# head-less note\n", "no_tag"), (b"---\nid: x\n---\n" + b"a" * (256 * 1024), "too_large")],
+    ids=["no_tag", "too_large"],  # 大きな中身をテスト名に入れない（Windows の環境変数の上限を超える）
 )
 def test_a_tag_md_without_a_head_or_too_large_is_left_alone(
     tmp_path: Path, monkeypatch, data: bytes, reason: str
