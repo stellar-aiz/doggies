@@ -493,7 +493,7 @@ def test_302_partial_failure(project, peers, monkeypatch):
         db.write_bytes(b"broken")
 
 
-def test_302_own_main_and_legacy_takeover(project, peers, monkeypatch):
+def test_302_current_takeover_and_missing_writer_refusal(project, peers, monkeypatch):
     from doggies.commands import approval
 
     version = create()
@@ -511,8 +511,12 @@ def test_302_own_main_and_legacy_takeover(project, peers, monkeypatch):
     with closing(sqlite3.connect(project)) as db:
         db.execute("drop table _writer")
         db.commit()
-    assert rows("select total from totals") == [[250]]
-    assert invoke("apply", data=request(current, [], []), ok=False)["reason"] == "writer_conflict"
+    unsupported = project.read_bytes()
+    assert invoke("query", "select total from totals", ok=False)["reason"] == "invalid_writer"
+    assert invoke("apply", data=request(current, [], []), ok=False)["reason"] == "invalid_writer"
+    monkeypatch.setattr(approval, "obtain_approval", lambda *_args, **_kwargs: "interactive")
+    assert invoke("claim", current, ok=False)["reason"] == "invalid_writer"
+    assert project.read_bytes() == unsupported
 
 
 def test_302_require_keys_for_cross_totals(project, peers):
@@ -735,12 +739,11 @@ def test_392_limit(project, objects, monkeypatch):
 
 
 def test_claim_changes_only_writer_and_version(project, objects, monkeypatch):
-    """引き継ぎでは旧DBに追跡表を足さず、未参照の出典も掃除しない。"""
+    """現行の引き継ぎで、未参照の出典や手順には手を加えない。"""
     from doggies.commands import approval
 
     version = files.refresh_objects(Path.cwd(), create(), objects)
     with closing(sqlite3.connect(project)) as db:
-        db.execute("drop table _tracking")
         db.execute("insert into _sources values ('unused','memo.md','digest',NULL)")
         db.commit()
     guide = project.with_name(files.GUIDE)
@@ -793,3 +796,14 @@ def test_catalog_readers(project, objects, monkeypatch):
     project.write_bytes(b"broken")
     assert not search()["ok"]
     assert existing_topics(Path.cwd())[1]["sources"]["work"] not in ("empty", "read", "absent")
+
+
+def test_missing_tracking_with_catalog_is_refused_without_rewriting(project):
+    version = create()
+    with closing(sqlite3.connect(project)) as db:
+        db.execute("drop table _tracking")
+        db.commit()
+    before = project.read_bytes()
+    assert invoke("check", ok=False)["reason"] == "invalid_schema"
+    assert invoke("apply", data=request(version, [], []), ok=False)["reason"] == "invalid_schema"
+    assert project.read_bytes() == before

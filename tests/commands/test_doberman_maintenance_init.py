@@ -84,15 +84,16 @@ def test_legacy_location_is_left_alone(tmp_path):
     legacy.write_text(rules.SAMPLE, encoding="utf-8")
     code, report = run(project)
     assert code == 0
-    assert skipped(report) == {"data": "exists"}
-    assert not (project / config_dir("data")).exists()
+    assert skipped(report) == {}
+    assert (project / config_dir("data") / rules.FILE_NAME).is_file()
     assert legacy.read_text(encoding="utf-8") == rules.SAMPLE
-    assert maintenance.read(project, "data").outcome == "loaded"  # duplicate_location にならない
+    assert maintenance.read(project, "data").outcome == "loaded"
 
 
 def test_rejected_file_is_not_touched(tmp_path):
     project = existing_project(tmp_path)
-    broken = project / "3_Work" / rules.FILE_NAME
+    broken = project / config_dir("work") / rules.FILE_NAME
+    broken.parent.mkdir(parents=True)
     broken.write_text("---\nunknown: 1\n---\n", encoding="utf-8")
     code, report = run(project)
     assert code == 0
@@ -102,7 +103,7 @@ def test_rejected_file_is_not_touched(tmp_path):
     work = next(item for item in plan["skipped"] if item["target"] == "work")
     assert work["maintenance"] == maintenance.read(project, "work").summary()
     assert broken.read_text(encoding="utf-8") == "---\nunknown: 1\n---\n"
-    assert not (project / config_dir("work")).exists()
+    assert list(broken.parent.iterdir()) == [broken]
 
 
 def test_missing_target_folder_is_skipped(tmp_path):

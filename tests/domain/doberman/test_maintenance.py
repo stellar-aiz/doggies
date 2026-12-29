@@ -208,7 +208,3 @@ def test_templates_parse_and_keep_month_rules_out_of_the_llm_criteria():
     assert isinstance(data, Maintenance) and data.names == ("Reference",)
     assert "2_Data/202611/20261130_売上明細/売上明細.xlsx" in TEMPLATES["data"]
     assert not parse(TEMPLATES["minutes"].encode()).classifies  # type: ignore[union-attr]
-
-
-def test_duplicate_location_has_a_description():
-    assert "2 か所" in describe(Rejection("duplicate_location", location="2_Data/MAINTENANCE.md"))

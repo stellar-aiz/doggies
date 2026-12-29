@@ -145,7 +145,9 @@ def project(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _layout(project: Path, target: Path, text: str = _LAYOUT, name: str = "MAINTENANCE.md") -> None:
-    (project / target / name).write_text(text, encoding="utf-8")
+    folder = project / project_maintenance.config_dir({_MINUTES: "minutes", _DATA: "data"}[target])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(text, encoding="utf-8")
 
 
 def _patrol(project: Path, fake: _Fake, monkeypatch, target: str, *args: str) -> tuple[int, dict]:
@@ -249,7 +251,7 @@ def test_ac3_minutes_go_to_listed_folders_with_their_pdf_and_no_month_folders(pr
     assert len(fake.judge_prompts) == 4
     assert all("手で置いた" not in prompt and "メモ.md" not in prompt for prompt in fake.judge_prompts)
     # AC-12: MAINTENANCE.md は動かず、目次に載らず、メタデータも付かない
-    assert (minutes / "MAINTENANCE.md").read_text(encoding="utf-8") == _LAYOUT
+    assert (project / _SEEDED["minutes"]).read_text(encoding="utf-8") == _LAYOUT
     index = str(doberman_index.rows(project, "minutes"))
     assert "MAINTENANCE" not in index
     assert "WS1_営業/20251010_0900_営業会議.md" in index
@@ -379,7 +381,6 @@ def test_ac2_root_data_files_go_to_listed_folders_and_keep_their_metadata(projec
             "photos": "user_folder",
             "202510": "user_folder",
             "WS2_効率化": "listed_folder",
-            "MAINTENANCE.md": "maintenance_file",
         }
         == kept
     )
@@ -473,9 +474,9 @@ def test_ac21_lowercase_name_is_read_the_same(project, monkeypatch):
     _layout(project, _DATA, name="maintenance.md")
     code, payload = _patrol(project, _Fake(), monkeypatch, "data")
     assert code == 0
-    assert payload["maintenance"]["path"] == "2_Data/maintenance.md"
+    assert payload["maintenance"]["path"] == ".doggies/maintenance/data/maintenance.md"
     assert (project / _DATA / "WS1_営業/営業_売上.csv").is_file()
-    assert (project / _DATA / "maintenance.md").is_file()
+    assert (project / ".doggies/maintenance/data/maintenance.md").is_file()
 
 
 def test_ac21_two_names_differing_by_case_are_rejected(project, monkeypatch):
@@ -729,14 +730,16 @@ def test_3613_ac2_seeded_minutes_and_work_are_filed_by_month_like_before_without
 
 
 def test_3613_legacy_organize_month_file_is_kept_while_dating(tmp_path, monkeypatch):
-    """従来の置き場の ``organize: month`` も日付の整理になり、MAINTENANCE.md そのものは動かさない。"""
+    """従来の置き場だけに分類設定がある場合は、日付で整理し、設定ファイルを残す。"""
     project = _new_project(tmp_path, "legacy", seeded=False)
     _dated(project)
-    _layout(project, _MINUTES, "---\norganize: month\n---\n")
+    legacy = project / _MINUTES / "MAINTENANCE.md"
+    legacy.write_text(_LAYOUT, encoding="utf-8")
     code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--limit", "0")
     assert code == 0
-    assert payload["maintenance"]["path"] == "1_Communication/Minutes/MAINTENANCE.md"
-    assert (project / _MINUTES / "MAINTENANCE.md").is_file()
+    assert "maintenance" not in payload
+    assert layouts.read(project, "minutes").outcome == "absent"
+    assert legacy.read_text(encoding="utf-8") == _LAYOUT
     assert {item["path"]: item["reason"] for item in payload["bury"]["kept"]}["MAINTENANCE.md"] == "maintenance_file"
     assert (project / _MINUTES / "202509/20250910_0900_定例.md").is_file()
 
@@ -752,33 +755,18 @@ def test_3613_ac3_folders_in_the_new_place_still_classify(project, monkeypatch):
     assert (project / _MINUTES / "WS2_効率化/20251011_0900_効率化会議.md").is_file()
 
 
-def test_3613_ac4_both_places_stop_the_target_and_name_both_paths(project, monkeypatch):
-    """AC-4: 同じ対象の新旧両方に設定があれば、ファイルを動かさずに止め、両方の場所を示す。"""
+def test_both_places_use_only_the_current_setting(project, monkeypatch):
     project_maintenance.seed(project)
-    _layout(project, _DATA)
-    before = _files(project)
-    code, payload = _patrol(project, _Forbidden(), monkeypatch, "data")
-    assert code == 1
-    rejected = payload["maintenance"]
-    assert (rejected["outcome"], rejected["reason"]) == ("rejected", "duplicate_location")
-    assert (rejected["path"], rejected["location"]) == (_SEEDED["data"].as_posix(), "2_Data/MAINTENANCE.md")
-    assert _files(project) == before
-    event = _named(project, "maintenance_rejected")[0]
-    assert (event["file"], event["location"], event["reason"]) == (
-        _SEEDED["data"].as_posix(),
-        "2_Data/MAINTENANCE.md",
-        "duplicate_location",
-    )
-    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "data"])
-    assert result.exit_code == 1
-    assert _SEEDED["data"].as_posix() in result.output and "2_Data/MAINTENANCE.md" in result.output
-    # 片方が壊れていても、読めた方へ黙って切り替えない
+    (project / _MINUTES / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    (project / _DATA / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    assert layouts.read(project, "data").path == _SEEDED["data"].as_posix()
+    assert layouts.read(project, "data").outcome == "loaded"
     (project / _SEEDED["minutes"]).write_text("---\norganize: year\n---\n", encoding="utf-8")
-    _layout(project, _MINUTES)
-    rejection = layouts.read(project, "minutes").rejection
-    assert rejection is not None and rejection.reason == "duplicate_location"
-    # ほかの対象（新しい置き場だけ）は動く
-    assert layouts.read(project, "work").outcome == "loaded"
+    before = _files(project)
+    code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes")
+    assert code == 1 and payload["maintenance"]["outcome"] == "rejected"
+    assert payload["maintenance"]["path"] == _SEEDED["minutes"].as_posix()
+    assert _files(project) == before
 
 
 @pytest.mark.parametrize(

@@ -400,7 +400,9 @@ def test_ac3_index_returns_the_routine_index_when_work_raises(tmp_path, monkeypa
 def test_ac3_index_returns_the_routine_index_when_the_work_layout_is_rejected(tmp_path):
     project = _build(tmp_path)
     _tag_problems(project)
-    (project / _WORK / "MAINTENANCE.md").write_text("---\nfolders: [\n---\n", encoding="utf-8")
+    config = project / ".doggies/maintenance/work/MAINTENANCE.md"
+    config.parent.mkdir(parents=True)
+    config.write_text("---\nfolders: [\n---\n", encoding="utf-8")
 
     code, indexes = _index(project)
 

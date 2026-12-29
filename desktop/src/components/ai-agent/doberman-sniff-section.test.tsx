@@ -276,39 +276,39 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 
   it("AC-1: 議事録とデータでも、拒否されたら行を出して「整備する」を出さない", async () => {
     mock.homeFixture = homeFixtureOf({ rules: {
-      minutes: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }),
-      data: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "duplicate_location", location: null }),
+      minutes: rejected({ path: ".doggies/maintenance/minutes/MAINTENANCE.md" }),
+      data: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "unsafe_entry", location: null }),
     } })
     mount()
     const minutes = await findRow("議事録")
-    expect(within(minutes).getByText(`1_Communication/Minutes/MAINTENANCE.md（${RESERVED}）`)).toBeTruthy()
+    expect(within(minutes).getByText(`.doggies/maintenance/minutes/MAINTENANCE.md（${RESERVED}）`)).toBeTruthy()
     expect(within(minutes).queryByRole("button", { name: "整備する" })).toBeNull()
     const data = await findRow("データ")
-    expect(within(data).getByText(/MAINTENANCE.md が .doggies\/maintenance\/ の下と対象フォルダの直下の 2 か所にあります/)).toBeTruthy()
+    expect(within(data).queryByRole("button", { name: "整備する" })).toBeNull()
     expect(within(data).queryByText(/^場所:/)).toBeNull()
   })
 
   it("AC-2: schema の拒否は organize を含めて説明し、対応の無い名前はそのまま出す", async () => {
     mock.homeFixture = homeFixtureOf({ rules: {
       work: rejected({ reason: "schema", keyword: "additionalProperties", location: "secret" }),
-      data: rejected({ path: "2_Data/MAINTENANCE.md", reason: "some_new_reason", location: null }),
+      data: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "some_new_reason", location: null }),
     } })
     mount()
     const work = await findRow("作業")
     expect(within(work).getByText(`${WORK_MAINTENANCE}（書けないキーがあります。書けるのは organize・folders と、フォルダの name・description だけです）`)).toBeTruthy()
     expect(within(work).getByText("場所: secret")).toBeTruthy()
-    expect(within(await findRow("データ")).getByText("2_Data/MAINTENANCE.md（some_new_reason）")).toBeTruthy()
+    expect(within(await findRow("データ")).getByText(".doggies/maintenance/data/MAINTENANCE.md（some_new_reason）")).toBeTruthy()
   })
 
   it("AC-7: 英語表示でも、拒否を英語で出す", async () => {
     applyLanguage("en")
     mock.homeFixture = homeFixtureOf({ rules: {
-      minutes: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md", reason: "schema", keyword: "additionalProperties", location: "secret" }),
+      minutes: rejected({ path: ".doggies/maintenance/minutes/MAINTENANCE.md", reason: "schema", keyword: "additionalProperties", location: "secret" }),
     } })
     mount()
     const minutes = await findRow("Minutes", folders("Organize folders"))
     expect(within(minutes).getByText("Doberman cannot tidy up these items because it cannot use the organization rules in MAINTENANCE.md.")).toBeTruthy()
-    expect(within(minutes).getByText("1_Communication/Minutes/MAINTENANCE.md (It has a key that is not allowed. Only organize, folders, and name and description in each folder are allowed)")).toBeTruthy()
+    expect(within(minutes).getByText(".doggies/maintenance/minutes/MAINTENANCE.md (It has a key that is not allowed. Only organize, folders, and name and description in each folder are allowed)")).toBeTruthy()
     expect(within(minutes).getByText("Location: secret")).toBeTruthy()
     expect(within(minutes).getByText("Fix MAINTENANCE.md, then reopen this panel.")).toBeTruthy()
   })

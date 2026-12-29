@@ -132,7 +132,9 @@ def project(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _layout(project: Path, text: str = _LAYOUT) -> None:
-    (project / _WORK / "MAINTENANCE.md").write_text(text, encoding="utf-8")
+    path = project / ".doggies/maintenance/work/MAINTENANCE.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
 def _patrol(project: Path, fake: _Fake, monkeypatch, *args: str, verb: str = "patrol") -> tuple[int, dict]:

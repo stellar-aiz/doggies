@@ -1026,7 +1026,6 @@
   "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません": "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません",
   "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります": "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります",
   "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください": "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください",
-  "同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください": "同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください",
   "リンク・フォルダなど、普通のファイルではありません": "リンク・フォルダなど、普通のファイルではありません",
   "整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。": "整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。",
   "MAINTENANCE.md を直してから、パネルを開き直してください。": "MAINTENANCE.md を直してから、パネルを開き直してください。",

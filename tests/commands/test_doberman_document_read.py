@@ -495,12 +495,13 @@ def test_ac5_excel_reads_are_logged_as_counts_only_and_doctor_reads_them(tmp_pat
     assert "context_document_read" not in report.get("failures", [])
 
 
-def test_doctor_reads_runs_logged_before_the_rename(tmp_path) -> None:
+def test_doctor_ignores_retired_document_read_event(tmp_path) -> None:
     project = _project(tmp_path)
     with RunLog(cwd=project, dog="doberman", run_kind="context-operation") as log:
         log.event_sync("context_data_read", stage="reframe", file="2_Data/a.docx", format="word", outcome="ok", chars=3)
-    (read,) = [e for e in inspect_run(project, log.dir)["events"] if e["event"] == "context_data_read"]
-    assert (read["file"], read["format"], read["outcome"], read["chars"]) == ("2_Data/a.docx", "word", "ok", 3)
+    report = inspect_run(project, log.dir)
+    assert "context_data_read" not in {event["event"] for event in report.get("events", [])}
+    assert not report["failures"]
 
 
 def test_ac8_the_sheet_list_continues_after_fifty(tmp_path) -> None:

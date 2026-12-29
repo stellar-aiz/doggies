@@ -117,7 +117,6 @@ def operate(
             target=target_label,
             reason=rejection.reason,
             path=path,
-            location=rejection.location if rejection.reason == "duplicate_location" else None,
         )
         return {
             "ok": False,

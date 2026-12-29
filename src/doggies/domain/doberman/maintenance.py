@@ -150,10 +150,6 @@ _DESCRIPTIONS = {
     "duplicate_folder": "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります",
     "ambiguous_name": "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください",
     "unsafe_entry": "リンク・フォルダなど、普通のファイルではありません",
-    "duplicate_location": (
-        "同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。"
-        "どちらか 1 つにしてください"
-    ),
 }
 _KEYWORDS = {
     "additionalProperties": (

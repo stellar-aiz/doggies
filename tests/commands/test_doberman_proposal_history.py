@@ -165,24 +165,22 @@ def test_doctor_reads_staging_from_the_runlog(reflect: Reflect) -> None:
     assert "A → B" not in (run / "events.jsonl").read_text(encoding="utf-8")
 
 
-def test_legacy_draft_is_discarded_by_name_and_can_be_staged_again(reflect: Reflect) -> None:
-    """以前の形（直下にファイル名と印）の作業中の案は捨て、RunLog に名前で残す。同じ実行で案を預け直せる。"""
-    project, key, selection, tools = reflect
+def test_legacy_draft_is_refused_without_rewriting(reflect: Reflect) -> None:
+    project, key, selection, _ = reflect
     state = context_proposals._load(project)
     assert state is not None
     state["chats"][key] = {"charter.md": {"expected": "x", "text": "secret body"}, "no_change": True}
     context_proposals._save(project, state)
 
+    ledger = project / context_proposals.DIRECTORY / context_proposals.NAME
+    before = ledger.read_bytes()
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all"):
-        assert _propose(tools, _NEW)["ok"]
-        assert context_proposals.settle(project, key, selection)["outcome"] == "reflected"
+        with pytest.raises(context_proposals.InvalidLedger, match="invalid_draft"):
+            context_proposals.settle(project, key, selection)
     run = next((project_logs(project) / "doberman").glob("*-patrol-all"))
-    discarded = [e for e in inspect_run(project, run)["events"] if e["event"] == "context_proposal_draft_discarded"]
-    assert discarded[0] | {"chat_key": key} == {
-        "event": "context_proposal_draft_discarded",
-        "reason": "legacy_shape",
-        "chat_key": key,
-        "fields": ["charter.md", "no_change"],
-    }
+    assert any(
+        e["event"] == "context_ledger_invalid" and e["reason"] == "invalid_draft"
+        for e in inspect_run(project, run)["events"]
+    )
     assert "secret body" not in (run / "events.jsonl").read_text(encoding="utf-8")
-    assert (project / _CHARTER).read_text(encoding="utf-8") == _NEW
+    assert ledger.read_bytes() == before

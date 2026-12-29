@@ -60,9 +60,6 @@ PROPOSAL_DIAGNOSTICS = {
     "context_reflect_check": (("status", "trigger", "reason"), ("new", "revised", "minutes"), ("files",), False),
     # 台帳が無い案件で、いまある議事録を判断済みの基準として登録した（本文のある文書を過去の全件で書き直さない）。
     "context_reflect_baseline": ((), ("count",), (), False),
-    # Issue #312 より前の更新案の台帳を今の形にした。返事待ちだった案は捨て（会話の履歴は残る）、その案の議事録は
-    # 判断済みにする（古い案の対象を新着として自動で反映しない）。pending は返事待ちの案があったか。
-    "context_proposal_retired": (("pending",), ("count",), (), False),
     # 自動反映を始めた。minutes は要点を作る議事録の件数。
     "context_reflect_started": (("chat_key",), ("minutes", "new", "revised"), ("files",), False),
     # 文書ごとの結果。outcome は created（空の文書を作った）・updated（本文を改めた）・insufficient_evidence（根拠が
@@ -91,8 +88,7 @@ PROPOSAL_DIAGNOSTICS = {
     # 版がすでに案の全文だったので書かなかったファイル（中断後の続き）。追記の飛ばしは history_operation の
     # changed: false で残る。
     "context_proposal_write_skipped": (("reason",), (), ("path",), False),
-    # 以前の形の作業中の案を捨てた（#3732）。値は残さない。
-    "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
+    "context_ledger_invalid": (("reason",), (), ("path",), True),
     # 整理の提案（#3735）。trigger は due（案件に着いたとき）・reflected（自動反映の直後、Issue #506）。outcome は
     # assigned（会話を割り当てた）・within（文字数上限以下）・reflect_due（自動反映が先。反映した後の版で判定し直す、
     # Issue #312）・already_proposed（同じ版に出し終えた）。reflected だけの見送りは、reflect_failed（反映に失敗した。
@@ -105,25 +101,6 @@ PROPOSAL_DIAGNOSTICS = {
     # 差し替わったので出さず、通常の会話に戻した。Issue #506）。
     "context_tidy_proposed": (("outcome", "chat_key"), (), (), False),
     "context_tidy_write_denied": (("tool",), (), (), False),
-    # Issue #312 より前の run が残した更新案の語彙（今は出さない。古い run を読むために残す）。
-    "context_proposal_generation": (("chat_key",), ("count",), (), False),
-    "context_proposal_check": (("status", "trigger"), (), (), False),
-    "context_proposal_no_change": (("chat_key",), ("count",), (), False),
-    "context_proposal_baseline": ((), ("count",), (), False),
-    "context_proposal_published": (("chat_key",), ("count",), (), False),
-    "context_proposal_finished": (("outcome", "chat_key"), (), (), False),
-    "context_proposal_dismiss": (("outcome", "chat_key", "revision", "current_revision"), (), (), False),
-    "context_proposal_busy": (("chat_key", "turn_key", "trigger"), (), (), False),
-    "context_proposal_check_failed": (("reason",), (), (), True),
-    "context_proposal_ledger_unreadable": (("reason",), (), (), False),
-    "context_proposal_publish_failed": (("reason",), (), (), True),
-    "context_proposal_unexpected_write": (("reason",), (), (), True),
-    "context_proposal_size": (
-        ("state", "chat_key"),
-        ("chars", "total", "limit", "line"),
-        ("files", "unreadable"),
-        False,
-    ),
 }
 
 TIDY_TITLE = "キーコンテクストの整理"
@@ -141,14 +118,72 @@ def _new_draft() -> dict:
 _DRAFT_FIELDS = frozenset(_new_draft())
 
 
-def _draft(state: dict, chat_key: str) -> dict:
-    """``state`` の中の作業中の案。以前の形（直下にファイル名と印）は捨てて空にする（後方互換なし）。"""
-    draft = state["chats"][chat_key]
-    if draft.keys() != _DRAFT_FIELDS:
-        state["chats"][chat_key] = _new_draft()
-        if draft:  # 空の {} は以前の形でも捨てる中身が無い
-            event("context_proposal_draft_discarded", reason="legacy_shape", chat_key=chat_key, fields=sorted(draft))
-    return state["chats"][chat_key]
+class InvalidLedger(ValueError):
+    """台帳が現行形式を満たさない。"""
+
+
+def _validate_state(state: object) -> None:
+    required = {"considered", "empty", "chats", "arrivals"}
+    if (
+        not isinstance(state, dict)
+        or not required <= state.keys() <= required | {"applying", "tidy_chats"}
+        or any(not isinstance(value, dict) for value in state.values())
+    ):
+        raise InvalidLedger("invalid_state")
+    if any(not isinstance(draft, dict) or draft.keys() != _DRAFT_FIELDS for draft in state["chats"].values()):
+        raise InvalidLedger("invalid_draft")
+    arrivals = state["arrivals"]
+    turns = state.get("tidy_chats", {})
+    if any(type(count) is not int or count < 0 for count in turns.values()):
+        raise InvalidLedger("invalid_turn_count")
+    if not arrivals.keys() <= {"reflect", "tidy"}:
+        raise InvalidLedger("invalid_arrivals")
+    if "reflect" in arrivals:
+        reflect = arrivals["reflect"]
+        if (
+            not isinstance(reflect, dict)
+            or reflect.keys() not in ({"launched"}, {"launched", "run_id"})
+            or not isinstance(reflect["launched"], bool)
+            or ("run_id" in reflect and not isinstance(reflect["run_id"], str))
+        ):
+            raise InvalidLedger("invalid_reflect")
+    if "tidy" in arrivals:
+        _validate_tidy(arrivals["tidy"], turns)
+    if "applying" in state:
+        _validate_applying(state["applying"])
+
+
+def _validate_tidy(tidy: object, turns: dict) -> None:
+    if (
+        not isinstance(tidy, dict)
+        or tidy.keys() != {"key", "chat_key", "proposed"}
+        or not isinstance(tidy["key"], str)
+        or not isinstance(tidy["proposed"], bool)
+    ):
+        raise InvalidLedger("invalid_tidy")
+    key = tidy["chat_key"]
+    if key is not None and (not isinstance(key, str) or key not in turns):
+        raise InvalidLedger("invalid_tidy")
+
+
+def _validate_applying(applying: dict) -> None:
+    if (
+        applying.keys() != {"minutes", "changes", "history", "empty", "stamp"}
+        or not isinstance(applying["minutes"], list)
+        or not isinstance(applying["empty"], list)
+        or not isinstance(applying["stamp"], str)
+        or not isinstance(applying["changes"], dict)
+        or not isinstance(applying["history"], (str, type(None)))
+        or any(not isinstance(name, str) for name in applying["empty"])
+    ):
+        raise InvalidLedger("invalid_applying")
+    for minute in applying["minutes"]:
+        if (
+            not isinstance(minute, dict)
+            or minute.keys() != {"path", "sha256", "kind"}
+            or any(not isinstance(value, str) for value in minute.values())
+        ):
+            raise InvalidLedger("invalid_applying")
 
 
 def _load(project: Path) -> dict | None:
@@ -158,12 +193,14 @@ def _load(project: Path) -> dict | None:
                 state = json.load(stream)
     except FileNotFoundError:
         return None
-    # ターンの数を提案の側に持っていた台帳（Issue #506 より前）を、会話ごとの記録に直す。次に書くときに残る
-    tidy = state.get("arrivals", {}).get("tidy")
-    if tidy and "turns" in tidy:
-        turns = tidy.pop("turns")
-        if tidy["chat_key"] is not None:
-            state.setdefault("tidy_chats", {})[tidy["chat_key"]] = turns
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        event("context_ledger_invalid", reason="invalid_json", path=(DIRECTORY / NAME).as_posix())
+        raise InvalidLedger("invalid_json") from exc
+    try:
+        _validate_state(state)
+    except InvalidLedger as exc:
+        event("context_ledger_invalid", reason=str(exc), path=(DIRECTORY / NAME).as_posix())
+        raise
     return state
 
 
@@ -183,29 +220,13 @@ def event(name: str, **fields: Any) -> None:
 
 
 def _opened(project: Path, state: dict | None) -> dict:
-    """台帳を今の形で返す。無ければ、いまある議事録を判断済みの基準にする（本文のある文書を過去の全件では
-    書き直さない）。
-
-    Issue #312 より前の台帳（``empty`` が無い）は、返事待ちだった案（``pending``）と更新案の会話の割り当てを捨てる。
-    会話の履歴は消さず、その会話は通常の会話になる。返事待ちだった案の議事録は判断済みにし、古い案の対象を新着として
-    自動で反映しない。それより後に届いた議事録・訂正は、まだ判断していないまま残る。
-    """
+    """台帳が無い案件では、いまある議事録を判断済みの基準にする。"""
     if state is None:
         baseline = {
             item.sha256: {"path": item.path, "outcome": "baseline"} for item in minutes_ledger.current_bodies(project)
         }
         event("context_reflect_baseline", count=len(baseline))
         return {"considered": baseline, "empty": {}, "chats": {}, "arrivals": {}}
-    if "empty" not in state:
-        pending = state.pop("pending", None) or {}
-        minutes = pending.get("minutes", [])
-        for item in minutes:
-            state["considered"].setdefault(item["sha256"], {"path": item["path"], "outcome": "retired"})
-        arrivals = state.setdefault("arrivals", {})
-        arrivals.pop("proposal", None)
-        state.pop("attempts", None)
-        state |= {"chats": {}, "empty": {}}
-        event("context_proposal_retired", pending="yes" if pending else "no", count=len(minutes))
     return state
 
 
@@ -510,8 +531,7 @@ def restriction(project: Path, chat_key: str | None) -> str | None:
     """
     if chat_key is None or (state := _load(project)) is None:
         return None
-    # Issue #312 より前の台帳（``empty`` が無い）に残る更新案の会話は、通常の会話として扱う
-    if "empty" in state and chat_key in state["chats"]:
+    if chat_key in state["chats"]:
         return "proposal"
     turns = _turns(state, chat_key)
     return "tidy" if turns is not None and turns < 2 else None
@@ -561,7 +581,7 @@ def stage(project: Path, chat_key: str, path: str, expected: str, text: str) -> 
             result = {"ok": False, "reason": "invalid_size_or_version"}
         else:
             result = {"ok": True, "path": path, "staged": True}
-        draft = _draft(state, chat_key)
+        draft = state["chats"][chat_key]
         if result["ok"]:
             draft["changes"][path] = {"expected": expected, "text": text}
             measured = _size_after(project, draft["changes"])
@@ -583,7 +603,7 @@ def stage_history(project: Path, chat_key: str, text: str) -> dict:
         state = _load(project)
         if state is None or chat_key not in state.get("chats", {}):
             return {"ok": False, "reason": "not_a_proposal_chat"}
-        draft = _draft(state, chat_key)
+        draft = state["chats"][chat_key]
         replaced = draft["history"] is not None
         draft["history"] = text
         _save(project, state)
@@ -612,7 +632,7 @@ def stage_no_change(project: Path, chat_key: str) -> dict:
         state = _load(project)
         if state is None or chat_key not in state.get("chats", {}):
             return {"ok": False, "reason": "not_a_proposal_chat"}
-        _draft(state, chat_key)["no_change"] = True
+        state["chats"][chat_key]["no_change"] = True
         _save(project, state)
         return {"ok": True}
 
@@ -698,7 +718,7 @@ def settle(project: Path, chat_key: str, selection: Selection) -> dict:
         if state is None or chat_key not in state.get("chats", {}):
             failure = "not_reserved"
         else:
-            draft = _draft(state, chat_key)
+            draft = state["chats"][chat_key]
             changes = _in_scope(draft, selection)
             if draft["stage_failed"]:
                 failure = "stage_failed"
