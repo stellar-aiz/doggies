@@ -143,8 +143,8 @@ def refresh(project: Path, backend: str, log: RunLog) -> str:
     owner = files.owner_name()
     image = files.published(project, owner)
     guide = files.read_guide(project, owner)
-    if Plan.format_of(guide) == "legacy":
-        raise Invalid("legacy_guide")
+    if guide is not None and not Plan.is_current(guide):
+        raise Invalid("invalid_guide")
     if image is None:
         return "manual"
     active = _active(project, owner, image, guide)

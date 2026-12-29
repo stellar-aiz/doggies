@@ -75,10 +75,10 @@ RECENTLY_CHECKED = "recently_checked"
 CHECK_DIAGNOSTICS = {
     # 案件に戻ったときの判定（#223）。check_id は変更ありの確認の識別子（#238）。previous_settled は真偽で写す。
     # context は同じ判定でのキーコンテクストの自動反映の要否（due・none。判定しなければ None。failed なら確認を
-    # 記録せず、理由は context_check_failed。Issue #312 より前の run は proposal）。unlaunched は要ると判定したのに
+    # 記録せず、理由は context_check_failed）。unlaunched は要ると判定したのに
     # 始まっていない処理の種類（reflect・tidy）で、あれば 60 分以内でも調べ直す（#249）。
     "patrol_due_checked": (
-        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id", "context", "proposal", "unlaunched"),
+        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id", "context", "unlaunched"),
         ("checked_age_s",),
         (),
         False,
@@ -464,15 +464,8 @@ def _changed(project: Path, log: RunLog, target: str, current: dict) -> bool:
 
 
 def _auto_stopped_at(last: dict | None) -> str | None:
-    """自動整備を利用者が止めた日時（当日はもう自動で始めない）。
-
-    ``--stopped`` が ``auto_stopped_at`` に書き、手動の ``--all`` は作り直す台帳に引き継ぐ（#226）。無い古い台帳は
-    利用者の停止の ``stopped_at`` を読む。
-    """
-    last = last or {}
-    if "auto_stopped_at" in last:
-        return last["auto_stopped_at"]
-    return last.get("stopped_at") if last.get("outcome") == "stopped_by_user" else None
+    """現行の記録にある自動整備の当日停止を引き継ぐ。"""
+    return (last or {}).get("auto_stopped_at")
 
 
 def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observation) -> tuple[str, list[str]]:

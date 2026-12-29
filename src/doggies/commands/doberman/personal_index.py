@@ -23,7 +23,6 @@ _MESSAGES = {
     "unconfirmed_source": "原本の移動・未同期・削除を確認できません。巡回後に再試行するか、対象を再指定してください。",
     "invalid_sources": "対象を --source で1〜32件指定してください。",
     "unsupported_source": "UTF-8 の md・txt・csv または xlsx を指定してください。",
-    "legacy_guide": "旧手順は query で参照のみ。目的と --source を指定し別名で提案してください。",
     "correction_conflict": "訂正条件と抽出結果を確認し、手順書と原本を照合してください。",
     "sql_denied": "提案が許可された操作を超えました。新しい表への作成と投入だけを提案してください。",
     "invalid_proposal": "提案の定義または根拠が不正です。用途と原本を確認してください。",
@@ -53,14 +52,12 @@ def _catalog(image: bytes | None, owner: str, guide: bytes | None) -> tuple[str,
 
 
 def _instructions(guide: bytes | None, rebuild: bool) -> tuple[Plan | None, str]:
-    if guide and (rebuild or Plan.format_of(guide) == "current"):
+    if guide is not None:
         plan = Plan.restore(guide)
         return plan, plan.notes(guide)
     if rebuild:
         raise Invalid("invalid_guide")
-    if guide:
-        click.echo("既存の手順を末尾に保存します。既存表は残し、新しい名前を使用します。")
-    return None, guide.decode() if guide else ""
+    return None, ""
 
 
 def _check_names(replace: bool, previous: Plan | None, plan: Plan, names: set[str]) -> None:

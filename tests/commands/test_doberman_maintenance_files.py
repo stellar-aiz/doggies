@@ -20,17 +20,17 @@ def save(project: Path, target: str = "data", expected: str = "missing", **value
 
 
 @pytest.mark.parametrize(
-    ("content", "target", "legacy", "name"),
+    ("content", "target", "name"),
     [
-        (rules.TEMPLATES["minutes"], "minutes", False, "MAINTENANCE.md"),
-        (rules.SAMPLE, "work", True, "maintenance.md"),
-        (rules.TEMPLATES["data"], "data", False, "maintenance.MD"),
+        (rules.TEMPLATES["minutes"], "minutes", "MAINTENANCE.md"),
+        (rules.SAMPLE, "work", "maintenance.md"),
+        (rules.TEMPLATES["data"], "data", "maintenance.MD"),
     ],
 )
-def test_update_keeps_location_spelling_and_values(tmp_path, content, target, legacy, name):
+def test_update_keeps_location_spelling_and_values(tmp_path, content, target, name):
     base = tmp_path / maintenance.TARGET_DIRS[target]
     base.mkdir(parents=True)
-    folder = base if legacy else tmp_path / config_dir(target)
+    folder = tmp_path / config_dir(target)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     path.write_text(content, encoding="utf-8")
@@ -76,37 +76,38 @@ def test_create_only_requested_target_and_leave_materials_in_place(tmp_path):
 def test_invalid_proposal_keeps_original(tmp_path, values, reason, location):
     folder = tmp_path / "2_Data"
     folder.mkdir()
+    folder = tmp_path / config_dir("data")
+    folder.mkdir(parents=True)
     original = folder / rules.FILE_NAME
     original.write_text(rules.TEMPLATES["data"], encoding="utf-8")
     before = original.read_bytes()
     result = save(tmp_path, expected=read(tmp_path)["version"], **values)
     assert (result["reason"], result["location"]) == (reason, location)
-    assert result["message"] and result["path"] == "2_Data/MAINTENANCE.md"
+    assert result["message"] and result["path"] == ".doggies/maintenance/data/MAINTENANCE.md"
     assert original.read_bytes() == before
 
 
-def test_competing_edits_and_duplicate_locations(tmp_path):
-    legacy_dir = tmp_path / "2_Data"
-    legacy_dir.mkdir()
+def test_legacy_location_is_ignored_when_saving_and_on_conflict(tmp_path):
+    legacy = tmp_path / "2_Data" / "maintenance.md"
+    legacy.parent.mkdir()
+    legacy.write_text(rules.SAMPLE, encoding="utf-8")
+    original = legacy.read_bytes()
+    assert read(tmp_path)["version"] == "missing"
     first = save(tmp_path)
-    assert first["ok"]
-    assert save(tmp_path)["reason"] == "conflict"
+    assert first["ok"] and first["path"] == ".doggies/maintenance/data/MAINTENANCE.md"
     path = tmp_path / first["path"]
     path.write_text(rules.TEMPLATES["data"], encoding="utf-8")
     before = path.read_bytes()
     stale = save(tmp_path, expected=first["version"])
     assert stale["reason"] == "conflict" and stale["version"] == read(tmp_path)["version"]
-    legacy = legacy_dir / "maintenance.md"
-    legacy.write_text(rules.SAMPLE, encoding="utf-8")
-    duplicate = save(tmp_path, expected=stale["version"])
-    assert duplicate["reason"] == "duplicate_location"
-    assert {duplicate["path"], duplicate["location"]} == {first["path"], "2_Data/maintenance.md"}
-    assert path.read_bytes() == before and legacy.read_text(encoding="utf-8") == rules.SAMPLE
+    assert path.read_bytes() == before and legacy.read_bytes() == original
 
 
 def test_ambiguous_case_refused_before_opening_either_file(tmp_path, monkeypatch):
     folder = tmp_path / "2_Data"
     folder.mkdir()
+    folder = tmp_path / config_dir("data")
+    folder.mkdir(parents=True)
     upper = folder / rules.FILE_NAME
     lower = folder / rules.FILE_NAME.lower()
     upper.write_text(rules.SAMPLE, encoding="utf-8")
@@ -129,9 +130,11 @@ def test_ambiguous_case_refused_before_opening_either_file(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink privilege required")
-def test_linked_legacy_setting_is_refused(tmp_path):
+def test_linked_current_setting_is_refused(tmp_path):
     folder = tmp_path / "2_Data"
     folder.mkdir()
+    folder = tmp_path / config_dir("data")
+    folder.mkdir(parents=True)
     actual = tmp_path / "outside.md"
     actual.write_text(rules.SAMPLE, encoding="utf-8")
     (folder / rules.FILE_NAME).symlink_to(actual)
@@ -159,7 +162,8 @@ def test_edit_during_validation_is_not_overwritten(tmp_path, monkeypatch):
 def test_reserved_folder_edit_preserves_settings_and_checks_version(tmp_path):
     base = tmp_path / maintenance.TARGET_DIRS["work"]
     base.mkdir()
-    path = base / rules.FILE_NAME
+    path = tmp_path / config_dir("work") / rules.FILE_NAME
+    path.parent.mkdir(parents=True)
     original = rules.SAMPLE.replace("WS1_営業改革", "Routine").replace("WS2_業務効率化", "ChatAttachments")
     path.write_text(original, encoding="utf-8")
     loaded = maintenance.read(tmp_path, "work")
@@ -187,6 +191,8 @@ def test_reserved_folder_edit_preserves_settings_and_checks_version(tmp_path):
 def test_reserved_folder_with_other_errors_cannot_be_previewed_in_chat(tmp_path):
     folder = tmp_path / "2_Data"
     folder.mkdir()
+    folder = tmp_path / config_dir("data")
+    folder.mkdir(parents=True)
     path = folder / rules.FILE_NAME
     original = rules.SAMPLE.replace("WS1_営業改革", "Routine").replace("WS2_業務効率化", "../unsafe")
     path.write_text(original, encoding="utf-8")

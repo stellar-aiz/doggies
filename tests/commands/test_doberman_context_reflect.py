@@ -249,7 +249,12 @@ def test_ac3_unreadable_document_is_not_treated_as_empty(tmp_path, monkeypatch, 
     outside = tmp_path / "outside.md"
     outside.write_text("対象外\n", encoding="utf-8")
     if kind == "link":
-        os.symlink(outside, target)
+        try:
+            os.symlink(outside, target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlink privilege required")
+            raise
     else:
         target.write_bytes(b"\xff\xfe broken")
     before = target.read_bytes()
@@ -724,10 +729,10 @@ def test_ac7_confirmed_part_is_written_and_the_superseded_text_goes_to_history(t
 # --- AC-8: 以前の更新案・整理案が返事待ちでも、新着を反映する ---
 
 
-def _legacy_ledger(project: Path, *, tidy: bool) -> tuple[str, str]:
+def _legacy_ledger(project: Path) -> str:
     """Issue #312 より前の台帳: 返事待ちの更新案（古い議事録が対象）と、返事待ちの整理案。"""
     old = _minutes(project, "20261101_0900_old.md", "古い案の対象\n")
-    proposal_chat, tidy_chat = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    proposal_chat = "sk1-" + "a" * 32
     [item] = [m for m in context_proposals.minutes_ledger.current_bodies(project) if m.path.endswith(old.name)]
     state = {
         "considered": {},
@@ -741,60 +746,26 @@ def _legacy_ledger(project: Path, *, tidy: bool) -> tuple[str, str]:
         "chats": {proposal_chat: {"changes": {}, "history": None, "no_change": False, "stage_failed": False}},
         "arrivals": {"proposal": {"chat_key": proposal_chat, "launched": True}},
     }
-    if tidy:
-        version = context_proposals._key_context(project)[1]
-        state["arrivals"]["tidy"] = {"key": version, "chat_key": tidy_chat, "turns": 1, "proposed": True}
     (project / _LEDGER).parent.mkdir(parents=True, exist_ok=True)
     (project / _LEDGER).write_text(json.dumps(state), encoding="utf-8")
-    return proposal_chat, tidy_chat
+    return proposal_chat
 
 
-def test_ac8_old_waiting_proposals_do_not_hold_back_or_overwrite(tmp_path, monkeypatch) -> None:
-    long = _CHARTER + "".join(f"- 進捗 {week} を記録した。対象と結果を確認した。\n" for week in range(400))
-    _context(tmp_path, charter=long, stakeholders=_PEOPLE)
-    proposal_chat, tidy_chat = _legacy_ledger(tmp_path, tidy=True)
-    # 以前の版では、更新案の会話は書けなかった
-    assert context_proposals.restriction(tmp_path, proposal_chat) is None
+def test_unsupported_ledger_stops_planning_and_writes(tmp_path) -> None:
+    _context(tmp_path, charter=_CHARTER, stakeholders=_PEOPLE)
+    key = _legacy_ledger(tmp_path)
+    ledger = tmp_path / _LEDGER
+    before = ledger.read_bytes()
     _minutes(tmp_path, "20261201_0900_new.md", "田中氏の担当就任が決定。\n")
 
-    planned = _plan(tmp_path)
-    assert planned["status"] == "due"  # 返事待ちがあっても止めない
-    assert planned["waiting"] == [{"kind": "tidy", "chat_key": tidy_chat, "consent": "reply"}]  # 更新案の行は無い
-    assert "tidy_start" not in planned
-    state = json.loads((tmp_path / _LEDGER).read_text(encoding="utf-8"))
-    assert "pending" not in state and state["chats"] == {} and "proposal" not in state["arrivals"]
-    assert _considered(tmp_path) == {"20261101_0900_old.md": "retired"}  # 古い案の対象は自動で反映しない
-
-    rc, events, prompts = _run(
-        tmp_path, lambda tools: _propose(tools, "stakeholders.md", _PEOPLE + "- 担当: 田中\n"), monkeypatch
-    )
-    assert _outcome(events) == "reflected"
-    assert "20261201_0900_new.md（新規）" in prompts[0] and "20261101_0900_old.md" not in prompts[0]
-    assert _read(tmp_path, "charter.md") == long  # 古い更新案の全文で上書きしない
-    assert _read(tmp_path, "stakeholders.md") == _PEOPLE + "- 担当: 田中\n"
-
-    # 版が変わったので、古い整理案は返事待ちではなくなり、最新の版で整理の会話を割り当て直す
-    planned = _plan(tmp_path)
-    assert planned["status"] == "none" and planned["waiting"] == []
-    assert planned["tidy_start"]["chat_key"] != tidy_chat
-    assert context_proposals.restriction(tmp_path, tidy_chat) is None  # 古い整理の会話は通常の会話として続けられる
-
-
-def test_ac8_retired_proposal_conversation_is_an_ordinary_one(tmp_path) -> None:
-    """以前の更新案の会話は履歴に残り、通常の会話として合意の後に書ける（勝手に反映はしない）。"""
-    _context(tmp_path, charter=_CHARTER, stakeholders=_PEOPLE)
-    proposal_chat, _ = _legacy_ledger(tmp_path, tidy=False)
-    _plan(tmp_path)
-    tools = DobermanTools(tmp_path, proposal_chat)
-    assert tools.call("context_file", {"command": "no_change"})["ok"] is False
-    version = tools.call("context_file", {"command": "read", "path": "charter.md"})["version"]
-    stale = tools.call(
-        "context_file", {"command": "write", "path": "charter.md", "expected": "0" * 64, "text": "古い案\n"}
-    )
-    assert stale["reason"] == "conflict" and _read(tmp_path, "charter.md") == _CHARTER
-    assert tools.call(
-        "context_file", {"command": "write", "path": "charter.md", "expected": version, "text": "合意\n"}
-    )["ok"]
+    with pytest.raises(context_proposals.InvalidLedger, match="invalid_state"):
+        _plan(tmp_path)
+    with pytest.raises(context_proposals.InvalidLedger, match="invalid_state"):
+        context_proposals.restriction(tmp_path, key)
+    with pytest.raises(context_proposals.InvalidLedger, match="invalid_state"):
+        context_proposals.begin(tmp_path, "run-id")
+    assert ledger.read_bytes() == before
+    assert _read(tmp_path, "charter.md") == _CHARTER
 
 
 # --- 当日停止と、始まっていない反映 ---

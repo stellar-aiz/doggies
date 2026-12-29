@@ -1,19 +1,10 @@
 """案件のフォルダ構成 ``MAINTENANCE.md`` を探して読む（#3393、置き場は #3613）。
 
 検証の規則は ``domain/doberman/maintenance.py``。ここはファイルを探して読むことと、結果を RunLog と ``--json`` に残す
-形だけを持つ（整備定義の ``definitions.py`` と同じ分け方）。置き場は 2 つある。
+形だけを持つ。設定は ``.doggies/maintenance/{target}/MAINTENANCE.md`` に置く。
 
-- ``.doggies/maintenance/{target}/MAINTENANCE.md``（#3613。新しいプロジェクトに初期設定を置く場所）
-- 対象フォルダの直下（従来の置き場。引き続き読む）
-
-それぞれの置き場で、フォルダを辿らずに掴んだ上で一覧を取り、名前が大文字と小文字を区別せずに ``MAINTENANCE.md`` の
-ものを探す。
-
-- どちらにも無い（フォルダも無い）→ ``absent``。今までどおり日付で整理する（議事録・作業）・1 件ずつのフォルダへ
-  移す（データ）
-- 片方に 1 つ → リンク・ハードリンクを辿らずに開いて検証する。通れば ``loaded``、落ちれば ``rejected``
-- 両方にある → ``rejected``（``duplicate_location``）。どちらを使うかを決めない。``path`` が新しい置き場、
-  拒否の ``location`` が対象フォルダの直下のもの
+- 無い（フォルダも無い）→ ``absent``。日付で整理する（議事録・作業）か、1 件ずつのフォルダへ移す（データ）
+- 1 つある → リンク・ハードリンクを辿らずに開いて検証する。通れば ``loaded``、落ちれば ``rejected``
 - 大文字と小文字だけが違う名前が 2 つ以上（大文字と小文字を区別するファイルシステム）→ ``rejected``
   （``ambiguous_name``）。どちらを使うかを決めない
 - フォルダ・リンクなど普通のファイルではない、置き場のフォルダがリンク・ファイル → ``rejected``（``unsafe_entry``）
@@ -43,7 +34,7 @@ from doggies.domain.doberman.maintenance import Maintenance
 from doggies.paths import WORK_DIR, is_link
 from doggies.services.runlog import RunLog
 
-#: 対象ごとの対象フォルダ（project からの相対）。従来の置き場。
+#: 対象ごとの対象フォルダ（project からの相対）。
 TARGET_DIRS: dict[str, Path] = {"minutes": MINUTES_RELDIR, "data": Path("2_Data"), "work": WORK_DIR}
 
 
@@ -56,11 +47,10 @@ class Loaded:
     name: str = rules.FILE_NAME  # 見つけたファイルの名前（大文字と小文字はファイルのまま）
     size: int = 0
     sha256: str | None = None
-    directory: Path | None = None  # 見つけた置き場（project からの相対）。None なら対象フォルダの直下
 
     @property
     def path(self) -> str:
-        return ((self.directory or TARGET_DIRS[self.target]) / self.name).as_posix()
+        return (config_dir(self.target) / self.name).as_posix()
 
     @property
     def folders(self) -> tuple[str, ...]:
@@ -92,8 +82,8 @@ class Loaded:
         }
 
 
-def _rejected(target: str, reason: str, name: str = rules.FILE_NAME, directory: Path | None = None) -> Loaded:
-    return Loaded(target, "rejected", rejection=Rejection(reason), name=name, directory=directory)
+def _rejected(target: str, reason: str, name: str = rules.FILE_NAME) -> Loaded:
+    return Loaded(target, "rejected", rejection=Rejection(reason), name=name)
 
 
 def _unsafe_chain(project: Path, relative: Path) -> bool | None:
@@ -110,12 +100,12 @@ def _unsafe_chain(project: Path, relative: Path) -> bool | None:
     return False
 
 
-def _before_open(project: Path, target: str, relative: Path, directory: Path | None) -> Loaded | None:
+def _before_open(project: Path, target: str, relative: Path) -> Loaded | None:
     """置き場のフォルダを掴む前に決まる結果（無い・リンク）。掴んで読むなら ``None``。"""
     unsafe = _unsafe_chain(project, relative)
     if unsafe is None:
         return Loaded(target, "absent")
-    return _rejected(target, "unsafe_entry", directory=directory) if unsafe else None
+    return _rejected(target, "unsafe_entry") if unsafe else None
 
 
 def check_filename(name: str) -> None:
@@ -123,9 +113,10 @@ def check_filename(name: str) -> None:
         raise records.JournalError("invalid_filename")
 
 
-def _read_at(project: Path, target: str, relative: Path, directory: Path | None) -> Loaded:
-    """``relative`` の直下の ``MAINTENANCE.md`` を読む。``directory`` は ``Loaded.directory`` に入れる値。"""
-    if (before := _before_open(project, target, relative, directory)) is not None:
+def read(project: Path, target: str) -> Loaded:
+    """現行の置き場にある整備設定を検証する。RunLog には書かない。"""
+    relative = config_dir(target)
+    if (before := _before_open(project, target, relative)) is not None:
         return before
     try:
         with pinned_directory(project, relative) as (folder, dir_fd):
@@ -134,41 +125,25 @@ def _read_at(project: Path, target: str, relative: Path, directory: Path | None)
             if not names:
                 return Loaded(target, "absent")
             if len(names) > 1:
-                return _rejected(target, "ambiguous_name", names[0], directory)
+                return _rejected(target, "ambiguous_name", names[0])
             name = names[0]
             entry = folder / name
             if entry.is_dir() or is_link(entry):
-                return _rejected(target, "unsafe_entry", name, directory)
+                return _rejected(target, "unsafe_entry", name)
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
             fd = pinned_files.open_file(folder, dir_fd, name, flags, check=check_filename)
             with os.fdopen(fd, "rb") as stream:
                 data = stream.read(definition.MAX_FILE_BYTES + 1)
     except (SessionLockError, records.JournalError):
-        return _rejected(target, "unsafe_entry", directory=directory)
+        return _rejected(target, "unsafe_entry")
     except OSError:
-        return _rejected(target, "unreadable", directory=directory)
+        return _rejected(target, "unreadable")
     digest = sha256(data).hexdigest()
-    found = {"name": name, "size": len(data), "sha256": digest, "directory": directory}
+    found = {"name": name, "size": len(data), "sha256": digest}
     parsed = rules.parse(data)
     if isinstance(parsed, Rejection):
         return Loaded(target, "rejected", rejection=parsed, **found)
     return Loaded(target, "loaded", maintenance=parsed, **found)
-
-
-def read(project: Path, target: str) -> Loaded:
-    """``target`` の ``MAINTENANCE.md`` を 2 つの置き場から探して検証する。
-
-    RunLog には書かない（host の判定にも使う）。
-    """
-    current = _read_at(project, target, config_dir(target), config_dir(target))
-    legacy = _read_at(project, target, TARGET_DIRS[target], None)
-    if current.outcome == "absent":
-        return legacy
-    if legacy.outcome == "absent":
-        return current
-    # 両方にあれば、どちらも使わない（片方が読めなくても、読めた方へ黙って切り替えない）。
-    duplicate = Rejection("duplicate_location", location=legacy.path)
-    return Loaded(target, "rejected", rejection=duplicate, name=current.name, directory=config_dir(target))
 
 
 def load(project: Path, target: str, log: RunLog) -> Loaded:
