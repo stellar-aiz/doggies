@@ -15,7 +15,7 @@ from click.testing import CliRunner
 from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands import conversation_folders, saved_conversations, session_lock
-from doggies.commands.doberman import groom, groom_logs, records
+from doggies.commands.doberman import groom, records
 from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
 from doggies.services.runlog_paths import project_logs
@@ -163,7 +163,7 @@ def test_patrol_groom_deletes_recordings_30_days_after_meeting_with_partial_fail
     assert (project / f"1_Communication/Minutes/{ts['a']}_会議.md").is_file()
     for key in ("b", "e", "g"):
         assert list((sessions / ts[key]).glob("*.wav"))
-    assert len(list((project_logs(project) / "husky").iterdir())) == 20
+    assert not list((project_logs(project) / "husky").iterdir())  # #571: 30 日以上は直近 20 件も消える
     assert not exists(expired) and exists(recent)
     path = next(project_logs(project).glob("doberman/*-patrol-all/events.jsonl"))
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -186,7 +186,7 @@ def test_patrol_groom_keeps_every_recording_when_the_setting_is_off(tmp_path, mo
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
     assert {path for path in sessions.rglob("*") if ".lock" not in path.name} >= before
-    assert len(list((project_logs(project) / "husky").iterdir())) == 20
+    assert not list((project_logs(project) / "husky").iterdir())  # #571: 30 日以上は直近 20 件も消える
     path = next(project_logs(project).glob("doberman/*-patrol-all/events.jsonl"))
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     kept = {e["payload"]["id"]: e["payload"]["reason"] for e in events if e["event"] == "groom_kept"}
@@ -368,13 +368,13 @@ def test_imported_audio_without_minutes_is_a_candidate(tmp_path):
     assert _ids(payload, 3) == {f"r3:{folder.name}:audio.wav"}
 
 
-def test_logs_keep_the_newest_20_per_dog(tmp_path):
-    """AC-4"""
+def test_logs_offer_every_finished_run_per_dog(tmp_path):
+    """Issue #571: 直近 20 件の保護は無く、終了済みの端末内ログはすべて手動の候補になる。"""
     now = datetime.now()
     project, _ = _fixture(tmp_path, now)
     _, payload = _groom(project)
     for dog in DOGS:
-        expected = {f"r4:{dog}:{_ts(now, days)}-status" for days in range(51, 56)}
+        expected = {f"r4:{dog}:{_ts(now, days)}-status" for days in range(31, 56)}
         assert {i for i in _ids(payload, 4) if i.startswith(f"r4:{dog}:")} == expected
 
 
@@ -437,7 +437,10 @@ def test_retired_indexes_and_legacy_runs_are_not_scanned_or_groomed(tmp_path, mo
     assert {e["payload"].get("rule") for e in events if e["event"] == "groom_logs_scanned"} <= {4}
     assert _snapshot(targets) == before
     code, payload = _groom(project)
-    assert code == 0 and payload["candidates"] == [] and payload["excluded"] == [] and payload["total_bytes"] == 0
+    # 上の自動整備自身の RunLog（終了済みの端末内ログ）だけが候補になる（#571）。旧目次・旧ログは出ない。
+    assert code == 0 and payload["excluded"] == []
+    assert [item["rule"] for item in payload["candidates"]] == [4]
+    assert payload["candidates"][0]["id"].endswith("-patrol-all")
     assert _snapshot(targets) == before
 
 
@@ -449,8 +452,6 @@ def test_retired_rule_ids_and_confirm_option_are_refused(tmp_path):
     old = targets[-2].name
     same = project_logs(project) / "husky" / old  # 旧ログと同名の、端末内の期限切れログ
     same.mkdir(parents=True)
-    for days in range(1, 21):
-        (project_logs(project) / "husky" / f"{_ts(now, days)}-status").mkdir()
     before = _snapshot([*targets, same])
     runner = CliRunner()
     help_text = runner.invoke(cli, ["doberman", "groom", "--help"]).output
@@ -483,8 +484,6 @@ def test_only_device_local_runs_are_deleted(tmp_path, automatic):
             (root / name).mkdir(parents=True, exist_ok=True)
             (root / name / "events.jsonl").write_bytes(b"{}\n")
         (root / active / "summary.json").write_text('{"status":"running"}')
-    for days in range(1, 21):  # 端末内の直近 20 件（#571 までは保護される）
-        (local / f"{_ts(now, days)}-status").mkdir()
     before = _snapshot([legacy])
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all" if automatic else "groom") as log:
         if automatic:
@@ -559,9 +558,10 @@ def test_busy_meeting_is_not_a_candidate(tmp_path):
     project, ts = _fixture(tmp_path, datetime.now())
     with session_lock.acquire_session_lock(project, ts["a"], dog="shepherd"):
         _, payload = _groom(project)
-    assert not [item for item in payload["candidates"] if ts["a"] in item["id"]]
+    # 実行ログ（規則 4）の名前にも同じ日時が入るので、会議の規則だけを見る。
+    assert not [item for item in payload["candidates"] if ts["a"] in item["id"] and item["rule"] in (1, 2, 3)]
     excluded = [e["payload"] for e in _events(project) if e["event"] == "groom_excluded"]
-    assert {(item["id"], item["reason"]) for item in excluded if ts["a"] in item.get("id", "")} == {
+    assert {(item["id"], item["reason"]) for item in excluded if f":{ts['a']}:" in item.get("id", "")} == {
         (f"r2:{ts['a']}:transcription", "session_busy"),
         (f"r3:{ts['a']}:audio.wav", "session_busy"),
     }
@@ -609,9 +609,9 @@ def test_ids_delete_without_a_prior_scan(tmp_path):
         f"r3:{ts['a']}:audio.wav",
         f"r3:{ts['b']}:audio.wav",
         f"r4:husky:{_ts(now, 55)}-status",
+        f"r4:husky:{_ts(now, 31)}-status",  # 直近 20 件でも消せる（#571）
     )
     refused = {
-        f"r4:husky:{_ts(now, 31)}-status": "within_newest",
         f"r3:{busy.name}:audio.wav": "session_busy",
         "r3:20000101-000000:audio.wav": "missing",
     }
@@ -1331,8 +1331,6 @@ def test_read_only_run_folder_and_subfolder_are_removed(tmp_path):
     project = _project(tmp_path)
     now = datetime.now()
     logs = project_logs(project) / "doberman"
-    for days in range(31, 31 + groom_logs.KEEP_NEWEST_RUNS):  # 新しい 20 件は残るので、その外に置く
-        (logs / f"{_ts(now, days)}-status").mkdir(parents=True)
     run = logs / f"{_ts(now, 55)}-status"
     sub = run / "sub"
     sub.mkdir(parents=True)
@@ -1452,6 +1450,11 @@ def _run_events(project: Path, log: RunLog) -> list[dict]:
     return [json.loads(line) for line in text.splitlines()]
 
 
+def _done(folder: Path, status: str = "completed") -> Path:
+    (folder / "summary.json").write_text(json.dumps({"status": status}), encoding="utf-8")
+    return folder
+
+
 def _apply(project: Path, ids: list[str]) -> dict:
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
         return groom.apply(project, tuple(ids), log=log, now=_NOW)
@@ -1474,10 +1477,14 @@ def test_bulk_log_delete_lists_each_dog_once(tmp_path, monkeypatch, factor):
 
 
 def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
-    """Issue #353 AC-2: 最新 20 件・日齢不足・今回の実行・リンク・重複・未選択が混ざっても、適格な id だけ 1 回消す。"""
+    """Issue #353 AC-2・#571 AC-4: 実行中・作成直後・今回の実行・リンク・重複・未選択が混ざっても、
+    終了済みの id だけ 1 回消す。
+    """
     project = tmp_path / "project"
-    newest = [_run(project, "husky", f"{_ts(_NOW, 31, i)}-status").name for i in range(20)]
-    young = _run(project, "husky", f"{_ts(_NOW, 5)}-status").name  # 新しい 20 件の先頭に入り、日齢も足りない
+    newest = [_done(_run(project, "husky", f"{_ts(_NOW, 1, i)}-status")).name for i in range(20)]
+    young = _done(_run(project, "husky", f"{_ts(_NOW, 0, 30)}-status", 99)).name  # 実行直後でも終了済みなら消せる
+    starting = _run(project, "husky", f"{_ts(_NOW, 0, 10)}-status").name  # summary.json を書く前
+    active = _done(_run(project, "husky", f"{_ts(_NOW, 45)}-status"), "running").name
     old = [_run(project, "husky", f"{_ts(_NOW, 40, i)}-status", 100 + i).name for i in range(6)]
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1490,6 +1497,8 @@ def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
             f"r4:husky:{old[0]}",
             f"r4:husky:{newest[0]}",
             f"r4:husky:{young}",
+            f"r4:husky:{starting}",
+            f"r4:husky:{active}",
             f"r4:husky:{old[1]}",
             f"r4:husky:{link}",
             f"r4:husky:{old[0]}",
@@ -1498,19 +1507,19 @@ def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
         )
         report = groom.apply(project, ids, log=log, now=_NOW)
     events = _run_events(project, log)
-    deleted = [f"r4:husky:{name}" for name in (old[0], old[1], old[2])]
+    deleted = [f"r4:husky:{name}" for name in (old[0], newest[0], young, old[1], old[2])]
     assert [item["id"] for item in report["deleted"]] == deleted
-    assert report["freed_bytes"] == 100 + 101 + 102
+    assert report["freed_bytes"] == 100 + 99 + 101 + 102 + 2 * len(json.dumps({"status": "completed"}))
     assert {item["id"]: item["reason"] for item in report["kept"]} == {
-        f"r4:husky:{newest[0]}": "within_newest",
-        f"r4:husky:{young}": "within_newest",
+        f"r4:husky:{starting}": "run_state_unknown",
+        f"r4:husky:{active}": "run_active",
         f"r4:husky:{link}": "missing",
         current: "missing",
     }
     assert [e["payload"]["id"] for e in events if e["event"] == "groom_deleted"] == deleted
     assert len([e for e in events if e["event"] == "groom_kept"]) == 4
     husky = project_logs(project) / "husky"
-    assert all((husky / name).is_dir() for name in (*newest, young, *old[3:]))
+    assert all((husky / name).is_dir() for name in (*newest[1:], starting, active, *old[3:]))
     assert (outside / "keep.txt").is_file()
 
 
@@ -1528,17 +1537,27 @@ def _change_after_first_delete(monkeypatch, change) -> None:
     monkeypatch.setattr(groom, "_delete", delete)
 
 
-def test_newest_removed_elsewhere_between_deletes_protects_the_next(tmp_path, monkeypatch):
-    """Issue #353 AC-3: 連続削除の途中で上位のログが外で消え、次の対象が新しい 20 件に入ったら消さない。"""
+def test_other_run_removed_elsewhere_between_deletes_does_not_relist(tmp_path, monkeypatch):
+    """Issue #571 AC-2: 連続削除の途中で外で別のログが消えても、次の対象は消え、一覧は取り直さない。"""
     project = tmp_path / "project"
-    newest = [_run(project, "husky", f"{_ts(_NOW, 31, i)}-status").name for i in range(20)]
+    other = _run(project, "husky", f"{_ts(_NOW, 31)}-status").name
     first, second = (_run(project, "husky", f"{_ts(_NOW, 40, i)}-status").name for i in range(2))
-    _change_after_first_delete(monkeypatch, lambda: (project_logs(project) / "husky" / newest[5]).rmdir())
+    _change_after_first_delete(monkeypatch, lambda: (project_logs(project) / "husky" / other).rmdir())
     report = _apply(project, [f"r4:husky:{second}", f"r4:husky:{first}"])
-    assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{second}"]
-    assert report["kept"] == [{"id": f"r4:husky:{first}", "rule": 4, "reason": "within_newest"}]
-    assert (project_logs(project) / "husky" / first).is_dir()
-    assert report["logs_listed"] == 2  # 初回と、上位が消えて言えなくなったときの 2 回
+    assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{second}", f"r4:husky:{first}"]
+    assert report["logs_listed"] == 1
+
+
+def test_target_turned_running_between_scan_and_delete_is_kept(tmp_path):
+    """Issue #571 AC-4: 走査の後に実行中へ変わった対象は、id を直接指定しても消さない。"""
+    project = tmp_path / "project"
+    run = _done(_run(project, "husky", f"{_ts(_NOW, 0, 60)}-status"))
+    ident = f"r4:husky:{run.name}"
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        assert ident in [item["id"] for item in groom.scan(project, log=log, now=_NOW)[0]]
+        _done(run, "running")
+        report = groom.apply(project, (ident,), log=log, now=_NOW)
+    assert report["kept"] == [{"id": ident, "rule": 4, "reason": "run_active"}] and run.is_dir()
 
 
 def test_target_turned_into_a_link_between_deletes_is_not_followed(tmp_path, monkeypatch):
@@ -1563,11 +1582,9 @@ def test_target_turned_into_a_link_between_deletes_is_not_followed(tmp_path, mon
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "外"
 
 
-def test_case_variant_id_never_slips_past_the_newest_20(tmp_path):
-    """Issue #353 AC-5: 実名と大文字小文字だけ違う id は、名前順で 20 件の外に見えても消さない。"""
+def test_case_variant_id_is_never_deleted(tmp_path):
+    """Issue #353 AC-5: 実名と大文字小文字だけ違う id は消さない（一覧を使い回しても実名の一致を求める）。"""
     project = tmp_path / "project"
-    for i in range(19):
-        _run(project, "husky", f"{_ts(_NOW, 31, i)}-status")
     twentieth = _run(project, "husky", f"{_ts(_NOW, 32)}-ok").name
     older = _run(project, "husky", f"{_ts(_NOW, 40)}-status").name
     variant = twentieth.replace("-ok", "-OK")
@@ -1587,3 +1604,70 @@ def test_doctor_reads_how_many_times_logs_were_listed(tmp_path):
     assert code == 0 and len(report["deleted"]) == 3 and "logs_listed" not in report
     applied = [e["payload"] for e in _events(project) if e["event"] == "groom_applied"]
     assert applied[-1]["logs_listed"] == 1
+
+
+# Issue #571: 端末内のログ（規則 4）は実行から 30 日で自動整備が消し、終了済みなら手動ではいつでも消せる。
+
+
+def _patrol(project: Path, now: datetime, *, execute: bool = True) -> tuple[bool, list[dict]]:
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        due = groom.automatic(project, log, clock=lambda: now, execute_if=(lambda _: True) if execute else None)
+    return due, _run_events(project, log)
+
+
+@pytest.mark.parametrize(
+    ("offset", "deleted"), [(timedelta(seconds=-1), False), (timedelta(0), True), (timedelta(days=3), True)]
+)
+def test_automatic_deletes_local_runs_from_30_days_even_the_only_one(tmp_path, offset, deleted):
+    """AC-1: 30 日の 1 秒前は残り、ちょうど 30 日とそれ以降は消える。犬ごとに 1 件しかなくても同じ。"""
+    project = tmp_path / "project"
+    name = (_NOW - timedelta(days=30) - offset).strftime("%Y%m%d-%H%M%S") + "-status"
+    run = _done(_run(project, "husky", name))
+    _, events = _patrol(project, _NOW)
+    assert run.exists() is not deleted
+    kept = {e["payload"]["id"]: e["payload"]["reason"] for e in events if e["event"] == "groom_kept"}
+    assert kept.get(f"r4:husky:{name}") == (None if deleted else "too_recent")
+
+
+def test_automatic_deletes_every_expired_run_listing_each_dog_once(tmp_path):
+    """AC-2: 同じ犬の期限切れログが 21 件以上でも直近 20 件を含めて全件消え、削除では一覧を 1 回だけ取る。"""
+    project = tmp_path / "project"
+    for i in range(25):
+        _done(_run(project, "husky", f"{_ts(_NOW, 31, i)}-status"))
+    _, events = _patrol(project, _NOW)
+    assert not list((project_logs(project) / "husky").iterdir())
+    applied = next(e["payload"] for e in events if e["event"] == "groom_applied")
+    assert applied["deleted"] == 25 and applied["logs_listed"] == 1  # 削除では対象ごとに取り直さない
+
+
+def test_cli_deletes_only_selected_fresh_runs_and_patrol_is_not_due(tmp_path):
+    """AC-3: 実行直後の終了済みログも候補に出て、選んだ id だけ消える。30 日未満だけなら自動整備は起動しない。"""
+    project = tmp_path / "project"
+    now = datetime.now()
+    first, second = (_done(_run(project, "husky", f"{_ts(now, 0, 60 + i)}-status")) for i in range(2))
+    _, payload = _groom(project)
+    assert {f"r4:husky:{first.name}", f"r4:husky:{second.name}"} <= _ids(payload, 4)
+    code, report = _groom(project, f"r4:husky:{first.name}")
+    assert code == 0 and [item["id"] for item in report["deleted"]] == [f"r4:husky:{first.name}"]
+    assert not first.exists() and second.is_dir()
+    due, _ = _patrol(project, datetime.now(), execute=False)
+    assert due is False and second.is_dir()
+
+
+def test_running_and_starting_runs_are_kept_by_scan_and_patrol(tmp_path):
+    """AC-4: 実行中は 30 日以上でも手動・自動で残る。summary.json を書く前のログは候補に出さない。"""
+    project = tmp_path / "project"
+    active = _done(_run(project, "husky", f"{_ts(_NOW, 45)}-status"), "running")
+    starting = _run(project, "husky", f"{_ts(_NOW, 0, 5)}-status")
+    unreadable = _run(project, "husky", f"{_ts(_NOW, 50)}-status")
+    (unreadable / "summary.json").write_text("{", encoding="utf-8")
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        candidates, excluded, _ = groom.scan(project, log=log, now=_NOW)
+    assert not [item for item in candidates if item["rule"] == 4 and item["path"].startswith("husky/")]
+    assert {item["id"]: item["reason"] for item in excluded if item["id"].startswith("r4:husky:")} == {
+        f"r4:husky:{active.name}": "run_active",
+        f"r4:husky:{starting.name}": "run_state_unknown",
+        f"r4:husky:{unreadable.name}": "summary_unreadable",
+    }
+    _patrol(project, _NOW)
+    assert active.is_dir() and starting.is_dir() and unreadable.is_dir()

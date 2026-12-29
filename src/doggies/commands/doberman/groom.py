@@ -36,6 +36,10 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 （設定が OFF）か ``too_recent`` で残す。自動の適用も会議のロックの下でこの条件を調べ直す。
 経過日数はフォルダ名の日時で数え、更新日時は使わない（同期後はあてにならない）。日数と件数は設定項目にしない。
 
+端末内の実行ログの規則 4 も同じ分け方にする（Issue #571）。調査・手動の削除は終了済みか（``groom_logs.run_state``）と
+安全則だけで決め、件数による保護は持たない。自動整備は実行フォルダ名の日時から 30 日以上経ったものだけを消し
+（``_auto_hold``）、それ以外は ``groom_kept`` の ``too_recent`` で残す。
+
 ## 安全則
 
 - 処理中の会議（Shepherd のセッションロックを別の処理が持っている）は候補にしない。確かめるロックは犬に依らない
@@ -246,21 +250,24 @@ def _entry_state(session: Path, rule: int, name: str) -> str | None:
     return None
 
 
-def _auto_hold(project: Path, rule: int, key: str, now: datetime) -> str | None:
+def _auto_hold(project: Path, rule: int, target: tuple[str, ...], now: datetime) -> str | None:
     """自動整備がこの対象を残す理由名。消してよければ None。自動で消すかの判断はここだけで決める（Issue #567）。
 
-    ``key`` は ``_target`` が読んだ会議か犬の名前。``auto_policy`` が manual なら ``manual_only``。
+    ``target`` は ``_target`` が読んだ部分。``auto_policy`` が manual なら ``manual_only``。
     recording_retention は、案件の設定が OFF なら ``permission_required``、会議の日時が読めないか 30 日未満なら
-    ``too_recent``。
+    ``too_recent``。run_retention は実行フォルダ名の日時が読めないか 30 日未満なら ``too_recent``（Issue #571）。
     """
     policy = RULES[rule].auto_policy
     if policy == "manual":
         return "manual_only"
     if policy == "automatic":
         return None
-    if project_settings.get_value(project, "doberman.auto_delete_recordings") not in (None, "true"):
+    if policy == "recording_retention" and project_settings.get_value(
+        project, "doberman.auto_delete_recordings"
+    ) not in (None, "true"):
         return "permission_required"
-    stamp = stamp_from_name(key)
+    # 日時は会議ならその名前（target[0]）、実行ログなら実行フォルダの名前（target[1]）から読む。
+    stamp = stamp_from_name(target[1] if policy == "run_retention" else target[0])
     if stamp is None or now - stamp < MIN_AGE:
         return "too_recent"
     return None
@@ -364,28 +371,23 @@ def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict]
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
         runs = groom_logs.dog_runs(dog_dir, (log.dog, log.run_id))
-        counts = {"within_newest": 0, "too_recent": 0}
         found = 0
-        for index, name in enumerate(runs):
-            state = groom_logs.run_state(root, parent, name, now, index)
+        for name in runs:
+            # 規則 4 は日数を見ない。30 日の保存期間は自動整備だけが ``_auto_hold`` で守る（Issue #571）。
+            state = groom_logs.run_state(root, parent, name, now)
             if state is None:
                 candidates.append(_candidate(root, rule, dog_dir.name, name))
                 found += 1
-            elif state in counts:
-                counts[state] += 1
             else:
                 excluded.append(
                     {"id": _ident(rule, dog_dir.name, name), "rule": rule, "path": f"{rel}/{name}", "reason": state}
                 )
-        # 新しい 20 件・30 日未満で外したものは数が多いので、犬ごとの件数で残す。
         log.event_sync(
             "groom_logs_scanned",
             stage=_STAGE,
             dog=dog_dir.name,
             rule=rule,
             runs=len(runs),
-            kept_newest=counts["within_newest"],
-            kept_recent=counts["too_recent"],
             candidates=found,
         )
     return candidates, excluded
@@ -702,7 +704,7 @@ def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str
 
 
 def _apply_one(
-    project: Path, ident: str, now: datetime, ranks: groom_logs.RunRanks, automatic: bool
+    project: Path, ident: str, now: datetime, names: groom_logs.RunNames, automatic: bool
 ) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
     rule, target = _target(project, ident)
@@ -710,11 +712,11 @@ def _apply_one(
     if rule is None or target is None:
         return "kept", {**entry, "reason": "path_not_allowed"}
     # 会議フォルダの規則はロックの下で調べる（``_apply_local``）。ほかはここで自動の条件を調べる。
-    if automatic and RULES[rule].unit != "sessions" and (hold := _auto_hold(project, rule, target[0], now)):
+    if automatic and RULES[rule].unit != "sessions" and (hold := _auto_hold(project, rule, target, now)):
         return "kept", {**entry, "reason": hold}
     if rule == CONVERSATION:
         return _apply_conversation(project, entry, target, now)
-    return _apply_local(project, entry, rule, target, now, ranks, automatic)
+    return _apply_local(project, entry, rule, target, now, names, automatic)
 
 
 def _apply_local(
@@ -723,7 +725,7 @@ def _apply_local(
     rule: int,
     target: tuple[str, ...],
     now: datetime,
-    ranks: groom_logs.RunRanks,
+    names: groom_logs.RunNames,
     automatic: bool,
 ):
     key, name = target
@@ -731,7 +733,7 @@ def _apply_local(
     try:
         if RULES[rule].unit == "logs":
             base = project_logs(project)
-            state = ranks.state(base, _parent(rule, key), name, now)
+            state = names.state(base, _parent(rule, key), name, now)
             if state is not None:
                 return "kept", {**entry, "reason": state}
             size = _delete(base, _parent(rule, key), name, directory=True)
@@ -742,7 +744,7 @@ def _apply_local(
             with session_lock.acquire_meeting_lock(project, key):
                 state = _entry_state(project / _parent(rule, key), rule, name)
                 if state is None and automatic:  # 自動整備は保存期間もロックの下で調べ直す（Issue #567）
-                    state = _auto_hold(project, rule, key, now)
+                    state = _auto_hold(project, rule, target, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
                 size = _delete(project, _parent(rule, key), name, directory=RULES[rule].directory)
@@ -769,16 +771,16 @@ def apply(
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
     events = {"deleted": "groom_deleted", "kept": "groom_kept", "failed": "groom_delete_failed"}
-    ranks = groom_logs.RunRanks((log.dog, log.run_id))
+    names = groom_logs.RunNames((log.dog, log.run_id))
     for ident in dict.fromkeys(only):
-        outcome, record = _apply_one(project, ident, now, ranks, automatic)
+        outcome, record = _apply_one(project, ident, now, names, automatic)
         report[outcome].append(record)
         # 会議・犬・実行の名前は RunLog にだけ足す（標準出力の envelope と同じ dict は変えない）。
         log.event_sync(
             events[outcome], stage=_STAGE, level="error" if outcome == "failed" else "info", **record, **_where(record)
         )
     freed_bytes = sum(item["size_bytes"] for item in report["deleted"])
-    return {**report, "freed_bytes": freed_bytes, "logs_listed": ranks.listed}
+    return {**report, "freed_bytes": freed_bytes, "logs_listed": names.listed}
 
 
 def _emit(event: str, payload: dict, *, level: str = "info") -> None:
@@ -869,7 +871,7 @@ def automatic(
             if rule is None or target is None:
                 reason: str | None = "path_not_allowed"
             else:
-                reason = _auto_hold(project, rule, target[0], now)
+                reason = _auto_hold(project, rule, target, now)
             if reason is None:
                 selected.append(item["id"])
             else:

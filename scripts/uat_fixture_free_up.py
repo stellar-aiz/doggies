@@ -4,7 +4,8 @@
 旧4目次と案件内の期限切れの旧実行ログ（Issue #572 で対象から外した）も置き、候補に出ず消えないことを確かめる
 （``free-up.json`` の ``retired_paths``）。
 会議フォルダの規則 1〜3 は議事録・日数によらず手動の候補になるので、30 日未満と以上の録音・文字起こしの途中経過を
-両方置く（Issue #567）。
+両方置く（Issue #567）。端末内の実行ログ（規則 4）も、終了済みなら日数・件数によらず手動の候補になるので、
+30 日未満・30 日以上の終了済みと、実行中（候補にならない）を置く（Issue #571）。
 日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
 LLM は使わない。
 
@@ -69,11 +70,11 @@ def _session(project: Path, ts: str, *, minutes: bool, audio_seconds: float, tra
     return folder
 
 
-def _runs(root: Path, dates: Iterable[datetime], *, dog: str = "husky") -> list[str]:
+def _runs(root: Path, dates: Iterable[datetime], *, dog: str = "husky", status: str = "completed") -> list[str]:
     names = []
     for at in dates:
         name = at.strftime("%Y%m%d-%H%M%S") + "-status"
-        _write(root / dog / name / "summary.json", '{"status": "completed"}\n')
+        _write(root / dog / name / "summary.json", json.dumps({"status": status}) + "\n")
         names.append(name)
     return names
 
@@ -155,8 +156,14 @@ def _conversations(home: Path, project: Path, now: datetime) -> tuple[Path, dict
 
 
 def _fresh(home: Path, name: str) -> Path:
-    """この fixture のフォルダだけを作り直す。"""
+    """この fixture のフォルダと、その端末内の実行ログだけを作り直す。
+
+    終了済みの実行ログは日数・件数によらず候補になる（#571）ので、前回の provision や UAT のログを残さない。
+    """
     project = fresh_project(home, name)
+    logs = project_logs(project, home=home)
+    if logs.resolve().is_relative_to(home.resolve()):
+        shutil.rmtree(logs, ignore_errors=True)
     for relative, body in ((".doggies/settings.json", "{}\n"), ("0_KeyContext/charter.md", "# Free-up UAT\n")):
         _write(project / relative, body)
     return project
@@ -182,9 +189,10 @@ def seed(home: Path) -> Path:
     (folder_f / "audio.wav").unlink()
     _wav(folder_f / "onsite.wav", 5)
     _wav(folder_f / "remote.wav", 5)
-    runs = _runs(
-        project_logs(project, home=home), (now - timedelta(days=day) for day in range(31, 53))
-    )  # 規則 4 の候補 2 件
+    local = project_logs(project, home=home)
+    runs = _runs(local, (now - timedelta(days=day) for day in range(31, 53)))  # 規則 4 の候補（直近 20 件も含む）
+    (fresh_run,) = _runs(local, [now - timedelta(days=2)])  # 30 日未満でも終了済みなら手動で選べる（#571）
+    (active_run,) = _runs(local, [now - timedelta(days=40, hours=1)], status="running")  # 実行中は候補にならない
     # Issue #572: 案件内の旧実行ログ（期限切れと 30 日未満）と旧4目次は、候補にも保留にも出ず、消えない
     legacy = project / ".doggies/logs"
     old, recent = _runs(legacy, [now - timedelta(days=31), now - timedelta(days=29)])
@@ -199,10 +207,11 @@ def seed(home: Path) -> Path:
     empty = _fresh(home, EMPTY)
     # 録音の無い会議（完成した transcript.txt は対象外なので候補にならない）
     (_session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False) / "audio.wav").unlink()
-    _runs(project_logs(empty, home=home), (now - timedelta(days=day) for day in range(1, 4)))
+    # 実行中のログだけ（終了済みのログは日数によらず候補になるので置かない。#571）
+    _runs(project_logs(empty, home=home), (now - timedelta(days=day) for day in range(1, 4)), status="running")
 
     bulk = _fresh(home, BULK)
-    # Desktop の起動処理が順位に影響しないよう、検証専用の犬名で同じ犬の 1,083 件を揃える。
+    # 検証専用の犬名で同じ犬の 1,083 件を揃える（直近 20 件も含めて全件が候補。#571）。
     bulk_runs = _runs(
         project_logs(bulk, home=home),
         (now - timedelta(days=31, seconds=offset) for offset in range(1083)),
@@ -227,8 +236,10 @@ def seed(home: Path) -> Path:
         "retired_paths": [path.relative_to(project).as_posix() for path in retired],
         "empty_project": str(empty),
         "bulk_project": str(bulk),
-        "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs[20:]],
-        "bulk_protected_runs": bulk_runs[:20],
+        "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs],
+        # 端末内の 30 日未満の終了済みログ（手動では選べる）と、実行中のログ（候補にならない）。Issue #571
+        "local_recent_run": f"r4:husky:{fresh_run}",
+        "local_active_run": f"r4:husky:{active_run}",
         "expected_candidates": sorted(
             [
                 *recent_ids,
@@ -240,7 +251,7 @@ def seed(home: Path) -> Path:
                 f"r3:{d}:audio.wav",
                 f"r1:{f}:onsite.wav",
                 f"r1:{f}:remote.wav",
-                *(f"r4:husky:{name}" for name in runs[20:]),
+                *(f"r4:husky:{name}" for name in (*runs, fresh_run)),
                 *(ident for name, ident in conversations.items() if name != "husky_29_days"),
             ]
         ),
