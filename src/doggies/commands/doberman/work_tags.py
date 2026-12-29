@@ -17,8 +17,9 @@
   目次、使ったルーチンはルーチンの目次の ID と照らして切れた参照を報告する
 
 段の順は、フォルダ構成 → 移動（``work_bury``。host で 1 回だけ。confined の子は host の結果を受け取る）→ 走査 →
-タグ → 目次。``3_Work/MAINTENANCE.md``（#3574）が読めたら、移動は振り分けになり、走査は一覧のフォルダの中の 1 段も
-作業として読む。拒否されたら移動・タグ・目次のどれもしない。``scan`` は LLM を使わない（``sniff`` からも呼べる）。
+タグ → 目次。``.doggies/maintenance/work/MAINTENANCE.md``（#3574）が読めたら、移動は振り分けになり、
+走査は一覧のフォルダの中の 1 段も作業として読む。拒否されたら移動・タグ・目次のどれもしない。
+``scan`` は LLM を使わない（``sniff`` からも呼べる）。
 """
 
 from __future__ import annotations
@@ -62,8 +63,8 @@ def _places(root: Path, unsupported: list[dict], layout: Maintenance | None = No
     ``Routine/``（ルーチンの定義の置き場、#3380）は中へ降りずに除く（除いたことは移動の段が ``work_bury_kept`` の
     理由 ``routine_definitions`` で残す）。
 
-    ``layout``（``3_Work/MAINTENANCE.md``、#3574）があれば、``3_Work/`` 直下の一覧の名前のフォルダは作業にせず、
-    その中の 1 段のフォルダを作業とする（月・年のフォルダは探さない）。
+    ``layout``（``.doggies/maintenance/work/MAINTENANCE.md``、#3574）があれば、``3_Work/`` 直下の一覧の名前の
+    フォルダは作業にせず、その中の 1 段のフォルダを作業とする（月・年のフォルダは探さない）。
     """
     found: list[str] = []
 
@@ -148,7 +149,7 @@ def _entry_is_link(entry: os.DirEntry) -> bool:
 def scan(
     project: Path, log: RunLog | None = None, layout: Maintenance | None = None, *, tags_only: bool = False
 ) -> tags.Found:
-    """作業のタグの状態（LLM 不使用）。``layout`` は ``3_Work/MAINTENANCE.md``（#3574、``_places``）。"""
+    """作業のタグの状態（LLM 不使用）。``layout`` は作業の整備設定（#3574、``_places``）。"""
     root = project / WORK_RELDIR
     units: list[tags.Unit] = []
     unreadable: list[dict] = []
@@ -249,7 +250,7 @@ def patrol_work(
     """``patrol --target work`` の段: フォルダ構成 → 移動 → タグ → 目次。
 
     ``bury_run`` は host が移動を済ませた実行の run_id（confined の子だけ）。``steps`` は行う段（#3399）。
-    フォルダ構成 ``3_Work/MAINTENANCE.md``（#3574）が拒否されたら移動・タグ・目次のどれもしない
+    フォルダ構成 ``.doggies/maintenance/work/MAINTENANCE.md``（#3574）が拒否されたら移動・タグ・目次のどれもしない
     （``maintenance_rejected``）。読めたら日付の移動の代わりに振り分け（判断は ``judge_limit`` 件まで。``None`` なら
     ``limit``）、走査は一覧のフォルダの中も読む。同じ ID のタグは目次の段が付け直す（``bury`` だけの実行は
     付け直さない、``tags.reissues``）。``routine_ids`` は ``regenerate_index`` へ渡す。

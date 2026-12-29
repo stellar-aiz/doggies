@@ -307,11 +307,11 @@ def test_relations(project, monkeypatch, fields):
     assert "invalid_proposal" in invoke("--rebuild", ok=False)
 
 
-def test_legacy(project):
+def test_unsupported_guide_is_refused_without_replacing_it(project):
     FOLDER.mkdir(parents=True)
     old = b"# title\n\n<!-- doggies:index:2 -->\n# manual"
     GUIDE.write_bytes(old)
-    assert "legacy_guide" in invoke("--rebuild", ok=False)
+    assert "invalid_guide" in invoke("--rebuild", ok=False)
     files.apply(
         Path.cwd(),
         files.owner_name(),
@@ -322,8 +322,8 @@ def test_legacy(project):
         ),
     )
     before = DB.read_bytes()
-    assert "legacy_guide" in invoke("--refresh", ok=False)
-    assert "name_conflict" in invoke(*ARGS, answers="y\n", ok=False)
+    assert "invalid_guide" in invoke("--refresh", ok=False)
+    assert "invalid_guide" in invoke(*ARGS, answers="y\n", ok=False)
     assert query("SELECT * FROM personal_evidence") == [[7]]
     assert (DB.read_bytes(), GUIDE.read_bytes()) == (before, old)
     from doggies.utils.object_id import new_id
