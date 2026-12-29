@@ -3,8 +3,8 @@
 エラー等で議事録化できなかった録音を、desktop 左レール / CLI から選び直して post-meeting を
 やり直すためのリカバリ経路。ライブ会議ループ（``listen.py``）とは別の関心事なので分離する。
 
-- ``list-recordings``: 各 session の transcript / 音声の有無と ``.post-meeting-result.json`` sidecar
-  （+ 指す ``.md`` 実在）から議事録化ステータスを判定し、``recordings_listed`` を 1 度だけ出す
+- ``list-recordings``: 各 session の transcript / 音声の有無と ``.post-meeting-result.json`` sidecar の
+  成功の記録（``minutes_rel``）から議事録化ステータスを判定し、``recordings_listed`` を 1 度だけ出す
 - ``regenerate-minutes``: 保存済み transcript / 音声から post-meeting だけを再実行する。listen の post
   フェーズと同じ ``_run_post_meeting_confined`` を ``interactive=False`` + ``wire_out`` で流用するので、
   議事録生成の LLM は檻の中の子で回り、desktop は listen と同じ wire をそのまま受ける（#3352）
@@ -120,13 +120,17 @@ def _recording_entry(session_dir, abs_dir) -> dict | None:
 
     transcript（非空）も音声（``audio.*``）も無ければ None（録音として扱わない。#1294 で
     音声のみのセッションも録音に含めた — 音声からの転写で議事録化できるため）。
-    ``.post-meeting-result.json`` sidecar が指す ``.md`` が実在すれば ``minutes_rel`` に
-    その project 相対パス、無ければ None（＝未議事録）。未議事録の録音は ``busy``（別の処理が今その
-    セッションを持っているか。確かめられなければ None と ``busy_error``）も持つ（#2931）。
+    ``.post-meeting-result.json`` sidecar に成功の記録（空でない ``minutes_rel``）があれば
+    ``minutes_rel`` にその値をそのまま、無ければ None（＝未議事録）。一度成功した会議は、あとで
+    議事録を改名・移動・削除しても未議事録に戻さない（#568。リストは「成功しなかった会議を
+    やり直す」ためのもので、議事録ファイルの実在は確かめない）。失敗の記録（``error_kind``）が
+    足されても、前の成功の ``minutes_rel`` は消えないので議事録ありのまま。未議事録の録音は
+    ``busy``（別の処理が今そのセッションを持っているか。確かめられなければ None と ``busy_error``）
+    も持つ（#2931）。
     """
     import sys
 
-    from doggies.commands.shepherd.post_meeting import _read_minutes_sidecar
+    from doggies.commands.shepherd.post_meeting import _read_sidecar_payload
     from doggies.commands.shepherd.session_guard import session_busy
 
     transcript_path = session_dir / "transcript.txt"
@@ -139,21 +143,8 @@ def _recording_entry(session_dir, abs_dir) -> dict | None:
     audio_file = _session_audio_file(session_dir)
     if not text.strip() and audio_file is None:
         return None  # 録音内容なし（空 transcript かつ音声なし）は録音として扱わない
-    sidecar = _read_minutes_sidecar(session_dir, abs_dir)
-    minutes_path = sidecar.minutes_path
-    if sidecar.minutes_lookup == "ambiguous":
-        # 移動後の議事録が同名で複数あり、どれも選ばなかった（#3223）。``moved`` は月別フォルダへの
-        # 移動後は当たり前になるので出さない。一覧系は RunLog を開かないので stderr に残す。
-        found = "、".join(sidecar.minutes_candidates)
-        ts = session_dir.name
-        line = f"doggies: shepherd list-recordings: セッション {ts} の議事録を同名の候補から選べません（{found}）"
-        print(line, file=sys.stderr)
-    minutes_rel: str | None = None
-    if minutes_path is not None:
-        try:
-            minutes_rel = minutes_path.relative_to(abs_dir).as_posix()
-        except ValueError:
-            minutes_rel = str(minutes_path)
+    recorded = _read_sidecar_payload(session_dir).get("minutes_rel")
+    minutes_rel = recorded if isinstance(recorded, str) and recorded else None
     # 未議事録だけロックで「今別の処理が持っているか」を確かめる（#2931）。議事録済みまで確かめると
     # 一覧のたびに過去の全セッションのロックファイルが増える。
     busy, busy_error = (False, None) if minutes_rel else session_busy(abs_dir, session_dir.name)
@@ -178,10 +169,11 @@ def run_list_recordings(project_dir: str, *, json_output: bool = False) -> None:
 
     desktop シェパード左レールの「未議事録の記録」セクションのための読み取り経路。``list_tree`` と
     同じ一度きり envelope 契約（``recordings_listed`` の 1 イベント）を出す。transcript が非空の
-    セッションだけを対象にし、``.post-meeting-result.json`` sidecar の有無（+ 指す ``.md`` の実在）で
-    議事録済みかを判定する（``minutes_rel`` が None = 未議事録）。未議事録の録音は、#2893 のロックを
-    一瞬取って返すことで「今別の処理が持っているか」（``busy``）も返す（#2931。desktop はこれで
-    「議事録化を実行」を無効にする）。session_ts=``YYYYMMDD-HHMMSS`` の名前降順 = 新しい順で返す。
+    セッションだけを対象にし、``.post-meeting-result.json`` sidecar に成功の記録があるかで議事録済みかを
+    判定する（``minutes_rel`` が None = 未議事録。議事録ファイルの実在は見ない。#568）。
+    未議事録の録音は、#2893 のロックを一瞬取って返すことで「今別の処理が持っているか」（``busy``）も
+    返す（#2931。desktop はこれで「議事録化を実行」を無効にする）。
+    session_ts=``YYYYMMDD-HHMMSS`` の名前降順 = 新しい順で返す。
 
     envelope は他犬の wire と同じ ``jsonl_wire.write_utf8_line`` で書く（#1996）。transcript の
     preview には会議の日本語がそのまま乗るので、生 ``print`` のままだと ja-JP Windows（cp932）で
@@ -879,8 +871,8 @@ def post_meeting_extras_cmd(
 def list_recordings_cmd(dir: str, json_output: bool) -> None:
     """録音セッション（.doggies/sessions/）を議事録化ステータス付きで列挙する（#1105）。
 
-    desktop シェパード左レールの「未議事録の記録」セクションが読む経路。transcript が非空で
-    ``.post-meeting-result.json`` sidecar が無い（＝議事録化できていない）録音を含め、全録音を
+    desktop シェパード左レールの「未議事録の記録」セクションが読む経路。``.post-meeting-result.json``
+    sidecar に成功の記録（``minutes_rel``）が無い（＝議事録化が一度も成功していない）録音を含め、全録音を
     ``minutes_rel``（None なら未議事録）付きで返す。
     """
     run_list_recordings(dir, json_output=json_output)

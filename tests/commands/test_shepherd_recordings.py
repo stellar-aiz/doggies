@@ -1,7 +1,7 @@
 """shepherd list-recordings / regenerate-minutes（#1105）/ import-recording（#1294）のテスト。
 
 - run_list_recordings: `.doggies/sessions/*/` を走査し、`.post-meeting-result.json` sidecar の
-  有無（+ 指す .md の実在）で議事録済み / 未議事録を判定する（LLM 非依存）。音声のみの
+  成功の記録（`minutes_rel`）で議事録済み / 未議事録を判定する（.md の実在は見ない。#568。LLM 非依存）。音声のみの
   セッション（`audio.*` あり・transcript なし）も録音として列挙する（#1294）
 - regenerate-minutes: transcript / 音声のどちらも無い場合に `post_meeting_failed` wire + exit 1
 - ingest: 外部ファイルの検証（拡張子 / 空）とセッション取り込み
@@ -69,15 +69,64 @@ def test_list_recordings_classifies_minuted_and_unminuted(tmp_path: Path) -> Non
     assert [r["session_ts"] for r in recordings] == ["20260709-101500", "20260708-140000"]
 
 
-def test_list_recordings_dangling_sidecar_is_unminuted(tmp_path: Path) -> None:
-    """sidecar が実在しない .md を指す（議事録ファイル消失）場合は未議事録扱い。"""
-    dangling = _session(tmp_path, "20260706-160000", "[onsite] 議事録が消えた会議。\n")
-    _sidecar(dangling, "1_Communication/Minutes/does_not_exist.md")
+def _minuted(project: Path, ts: str = "20260706-160000") -> tuple[Path, str]:
+    """成功の記録と、記録どおりの場所の議事録を持つ会議を作る（#568 AC-1）。"""
+    rel = "1_Communication/Minutes/20260706_1600_定例.md"
+    (project / rel).parent.mkdir(parents=True, exist_ok=True)
+    (project / rel).write_text("# 定例\n", encoding="utf-8")
+    _sidecar(_session(project, ts, "[onsite] 議論しました。\n"), rel)
+    return project / rel, rel
 
-    recordings = _run_recordings_json(tmp_path)
 
-    assert len(recordings) == 1
-    assert recordings[0]["minutes_rel"] is None
+def test_list_recordings_keeps_minuted_after_minutes_renamed(tmp_path: Path) -> None:
+    """#568 AC-1 / AC-2: 成功の記録がある会議は、議事録を手で別名に変えても未議事録に戻らない。"""
+    path, rel = _minuted(tmp_path)
+    assert _run_recordings_json(tmp_path)[0]["minutes_rel"] == rel
+
+    path.rename(path.with_name("20260706_1600_定例_改.md"))
+
+    assert _run_recordings_json(tmp_path)[0]["minutes_rel"] == rel  # 記録の値のまま返す
+
+
+def test_list_recordings_keeps_minuted_after_minutes_deleted(tmp_path: Path) -> None:
+    """#568 AC-3: 成功の記録がある会議は、議事録を消しても未議事録に戻らない。"""
+    path, rel = _minuted(tmp_path)
+    path.unlink()
+
+    assert _run_recordings_json(tmp_path)[0]["minutes_rel"] == rel
+
+
+def test_list_recordings_unminuted_without_a_success_record(tmp_path: Path) -> None:
+    """#568 AC-5 / AC-6: 成功の記録が無い会議だけが未議事録。失敗が後から足された成功は議事録あり。"""
+    _session(tmp_path, "20260706-100000", "[onsite] 記録が無い会議。\n")
+    failed = _session(tmp_path, "20260706-110000", "[onsite] 失敗した会議。\n")
+    (failed / ".post-meeting-result.json").write_text(
+        json.dumps({"error_kind": "post_meeting_minutes_failed", "error_message": "boom"}), encoding="utf-8"
+    )
+    broken = _session(tmp_path, "20260706-120000", "[onsite] 記録が壊れた会議。\n")
+    (broken / ".post-meeting-result.json").write_text("{not json", encoding="utf-8")
+    both = _session(tmp_path, "20260706-130000", "[onsite] 成功のあと失敗した会議。\n")
+    (both / ".post-meeting-result.json").write_text(
+        json.dumps(
+            {
+                "minutes_rel": "1_Communication/Minutes/20260706_1300_定例.md",
+                "summary_text": "要約",
+                "error_kind": "post_meeting_minutes_failed",
+                "error_message": "boom",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    by_ts = {r["session_ts"]: r["minutes_rel"] for r in _run_recordings_json(tmp_path)}
+
+    assert by_ts == {
+        "20260706-100000": None,
+        "20260706-110000": None,
+        "20260706-120000": None,
+        "20260706-130000": "1_Communication/Minutes/20260706_1300_定例.md",
+    }
 
 
 def test_list_recordings_skips_empty_transcript(tmp_path: Path) -> None:
@@ -243,6 +292,17 @@ def test_regenerate_minutes_runs_in_confined_child(tmp_path: Path, monkeypatch) 
     ]
     assert run["summary"]["status"] == "completed"
     # 議事録済みの印は子が書く sidecar（list-recordings の「未議事録」から外れる）
+    assert _run_recordings_json(tmp_path)[0]["minutes_rel"] == "1_Communication/Minutes/20260702_議事録.md"
+
+
+def test_regenerate_minutes_takes_an_unrecorded_session_off_the_list(tmp_path: Path, monkeypatch) -> None:
+    """#568 AC-8: 記録の無い会議は未議事録で、作り直しが成功すると議事録ありになる。"""
+    _session(tmp_path, "20260702-100000", "[onsite] 発言。\n")
+    assert _run_recordings_json(tmp_path)[0]["minutes_rel"] is None
+
+    run = _regenerate_with_child(tmp_path, monkeypatch, rc=0)
+
+    assert run["code"] == 0
     assert _run_recordings_json(tmp_path)[0]["minutes_rel"] == "1_Communication/Minutes/20260702_議事録.md"
 
 
@@ -879,21 +939,21 @@ def _moved_minutes(project: Path) -> tuple[Path, bytes]:
     return sidecar, sidecar.read_bytes()
 
 
-def test_list_recordings_finds_minutes_moved_to_a_subfolder(tmp_path: Path) -> None:
-    """AC-4 / AC-7 (#3223): 移動後の議事録を同じファイル名で見つけ、記録は書き換えない。"""
+def test_list_recordings_keeps_minutes_moved_to_a_subfolder_minuted(tmp_path: Path) -> None:
+    """#568 AC-4: 月別フォルダへ移した議事録は、探し直さずに記録の値のまま議事録ありで返し、記録は書き換えない。"""
     sidecar, before = _moved_minutes(tmp_path)
 
     result = CliRunner().invoke(cli, ["shepherd", "list-recordings", "--json", "--", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
     recordings = json.loads(result.stdout.strip().splitlines()[-1])["payload"]["recordings"]
-    assert recordings[0]["minutes_rel"] == "1_Communication/Minutes/202610/20261020_1000_定例.md"
-    assert "選べません" not in result.stderr  # moved は stderr に出さない
+    assert recordings[0]["minutes_rel"] == "1_Communication/Minutes/20261020_1000_定例.md"
+    assert "選べません" not in result.stderr
     assert sidecar.read_bytes() == before
 
 
-def test_list_recordings_does_not_pick_between_same_named_minutes(tmp_path: Path) -> None:
-    """AC-5 / AC-7 (#3223): 同名が 2 か所にあればどちらも選ばず、未議事録として返し、stderr に残す。"""
+def test_list_recordings_same_named_minutes_stay_minuted_without_stderr(tmp_path: Path) -> None:
+    """#568 AC-4: 同名の議事録が 2 か所にあっても議事録ありのまま。候補を選べない旨の行は出さない。"""
     sidecar, before = _moved_minutes(tmp_path)
     other = tmp_path / "1_Communication" / "Minutes" / "2026" / "202610"
     other.mkdir(parents=True)
@@ -903,8 +963,8 @@ def test_list_recordings_does_not_pick_between_same_named_minutes(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     recordings = json.loads(result.stdout.strip().splitlines()[-1])["payload"]["recordings"]
-    assert recordings[0]["minutes_rel"] is None
-    assert "セッション 20261020-100000 の議事録を同名の候補から選べません" in result.stderr
+    assert recordings[0]["minutes_rel"] == "1_Communication/Minutes/20261020_1000_定例.md"
+    assert "選べません" not in result.stderr
     assert sidecar.read_bytes() == before
 
 

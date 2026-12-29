@@ -4,6 +4,9 @@
 
 - 会議後処理の run の `minutes_lookup`（`stage=post_meeting`、`session_ts`、`candidates` = 見つかった同名の議事録の project 相対パス）の `outcome`:
   - `moved`: 同名が 1 件だけ見つかり、それを議事録として使った（正常）。
-  - `ambiguous`: 同名が 2 件以上あり、どれも選ばなかった → その会議は「未議事録」に見える。`candidates` のどれかを消すか改名すれば戻る。
-  - `missing`: どこにも無かった（消された）→「未議事録」。
-- `shepherd list-recordings` は RunLog を開かない。`ambiguous` のときだけ stderr に `doggies: shepherd list-recordings: セッション <ts> の議事録を同名の候補から選べません（<候補>）` と 1 行出る（desktop 経由なら applog に残る）。`moved` と `missing` は出さない（移動後は `moved` が当たり前になるため）。
+  - `ambiguous`: 同名が 2 件以上あり、どれも選ばなかった（会議直後の結果に議事録のパスが出ない）。
+  - `missing`: どこにも無かった（消された）。
+- `shepherd list-recordings`（desktop の「未議事録の記録」）はこの探し直しをしない（#568）。`minutes_rel` が空でない文字列なら議事録あり（記録の値をそのまま返す）、無い・空・記録の JSON が壊れているなら未議事録。議事録ファイルの実在は見ないので、一度成功した会議は議事録を改名・移動・削除しても未議事録に戻らない。失敗の記録（`error_kind`）が後から足されても、前の成功の `minutes_rel` は消えないので議事録ありのまま。
+  - 未議事録に出るのは、成功の記録が一度も書かれなかった会議（失敗した、または会議後処理が最後まで動かなかった）。会議フォルダの `.post-meeting-result.json` の有無と中身で見分ける。
+  - 作成済みの会議を作り直したいとき、このリストからは選べない（議事録を消しても出てこない）。
+  - 候補を選べない旨の stderr の行は、このコマンドからは出ない（#568 で廃止）。

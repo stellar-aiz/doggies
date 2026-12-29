@@ -347,7 +347,7 @@ export type Recording = {
   preview: string
   /** セッション内の音声ファイル名（音声のみの録音なら preview は空。#1294）。 */
   audioFile: string | null
-  /** 生成済み議事録のプロジェクト相対パス。未議事録なら null。 */
+  /** 成功の記録にある議事録のプロジェクト相対パス（実在は保証しない）。未議事録なら null。 */
   minutesRel: string | null
   /** 今その録音を別の処理が持っているか（#2931）。確かめられなければ null（理由は CLI の stderr → applog）。 */
   busy: boolean | null
@@ -355,7 +355,8 @@ export type Recording = {
 
 /**
  * 録音セッション一覧を新しい順で返す（`shepherd list-recordings --json`）。
- * transcript が非空の録音を全件返し、`minutesRel === null` が「議事録化できていない録音」。
+ * transcript が非空の録音を全件返し、`minutesRel === null` が「議事録化が一度も成功していない録音」。
+ * 一度成功した録音は、あとで議事録を改名・移動・削除しても null にならない（#568）。
  * 呼び出し側（シェパードペイン）が未議事録だけに絞って左レールの区切り下に並べる。
  */
 export function listRecordings(options: { repoRoot: string; projectDir: string }): Promise<Recording[]> {

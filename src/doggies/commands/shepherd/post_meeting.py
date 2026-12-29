@@ -226,7 +226,8 @@ def _read_minutes_sidecar(session_dir: Path, abs_dir: Path) -> PostMeetingResult
     """議事録 sidecar を ``PostMeetingResult`` に読み戻す（#913 S1d / #1700）。
 
     sidecar が無い / 壊れている / 議事録パスが project 外 or 実在しないファイルを指す場合は
-    ``minutes_path=None``（議事録が生成されなかったと同義 = list-recordings は「未議事録」と判定）。
+    ``minutes_path=None``。会議直後の結果の読み取りが使う。``list-recordings`` の未議事録の判定は
+    ファイルの実在を見ずに ``_read_sidecar_payload`` の ``minutes_rel`` だけで行う（#568）。
     ``minutes_rel`` は project 相対なので ``abs_dir`` 起点で絶対パスへ復元する。
 
     指す先に無いときは ``Minutes/`` 以下を同じファイル名で探し直す（#3223。Doberman が議事録を
