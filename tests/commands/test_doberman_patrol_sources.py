@@ -269,6 +269,7 @@ def test_ac1_ac2_long_paths_under_a_work_are_read(tmp_path):
     assert [unit.location for unit in scanned.units] == [f"3_Work/{_WORK_NAME}/"] and scanned.unreadable == []
     material = scanned.units[0].material() if scanned.units[0].material else ""
     assert deep.relative_to(tmp_path / "3_Work" / _WORK_NAME).as_posix() in material
+    assert "# deep" in material  # 一覧だけでなく、先頭の抜粋も長いパスから読める（Issue #575）
 
 
 def test_ac3_unreadable_folder_is_marked_and_stable(tmp_path, monkeypatch):
