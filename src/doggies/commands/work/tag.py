@@ -43,7 +43,11 @@ def started_at(stamp: str) -> str:
 def _has_definition(directory: Path, dir_fd: int) -> bool:
     try:
         # Windows は dir_fd を使えない。pinned_directory がフォルダの鎖を差し替えから守っているので、パスで確かめる
-        info = os.stat(ROUTINE_FILE, dir_fd=dir_fd, follow_symlinks=False)
+        info = (
+            (directory / ROUTINE_FILE).lstat()
+            if os.name == "nt"
+            else os.stat(ROUTINE_FILE, dir_fd=dir_fd, follow_symlinks=False)
+        )
     except FileNotFoundError:
         return False
     return stat.S_ISREG(info.st_mode)
