@@ -9,7 +9,7 @@
 1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 合成前の録音
 2. ``sessions/{ts}/transcription/`` — 文字起こしの途中経過のフォルダ
 3. ``sessions/{ts}/audio.*`` — 合成済み・取り込んだ録音
-4. 端末内の案件の ``{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
+4. 端末内の案件の ``{dog}/{run}/`` — 終了済みの実行ログ（今回の実行自身・実行中のものは対象にしない）
 5. 会話用フォルダ — そのプロジェクトに発言の履歴が残っている会話のうち、最後に使ってから 30 日以上経ったものの
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
@@ -17,6 +17,9 @@
 6. 旧4目次 — 全員の移行・同期と旧版利用終了を確認し、原本・全員の目録と一致したもの（#397）
 7. 欠番（議事録の無い古い録音の規則。Issue #567 で規則 1〜3 に統合した。``r7:`` の id は ``path_not_allowed``）
 8. 案件内の旧ログは 30 日以上経った実行を、直近の件数によらず連番ごと消す。
+
+規則 4 は、手動ではいつでも終了済みのものを選んで消せる（件数・日数は問わない。Issue #571）。
+自動整備は実行フォルダ名の日時から 30 日以上経ったものだけを消す（``run_retention``）。
 """
 
 from __future__ import annotations
@@ -55,8 +58,9 @@ class Rule:
     shape: re.Pattern[str] | None = None
     directory: bool = False
     # 自動整備で消すか。manual は消さない、automatic は候補を消す、recording_retention は案件の設定が ON（未設定を
-    # 含む）で会議の日時から 30 日以上経ったものだけ消す（Issue #567）。
-    auto_policy: Literal["manual", "automatic", "recording_retention"] = "manual"
+    # 含む）で会議の日時から 30 日以上経ったものだけ消す（Issue #567）。run_retention は実行の日時から 30 日以上
+    # 経ったものだけ消す（Issue #571）。
+    auto_policy: Literal["manual", "automatic", "recording_retention", "run_retention"] = "manual"
 
 
 RULES: dict[int, Rule] = {
@@ -86,10 +90,10 @@ RULES: dict[int, Rule] = {
         shape=re.compile(rf"{_SESSION}/({_AUDIO})\Z"),
     ),
     LOCAL_LOG: Rule(
-        auto_policy="automatic",
+        auto_policy="run_retention",
         unit="logs",
-        reason="old_beyond_newest_20",
-        text="この端末で30日以上前に実行し、直近20件に含まれないログです",
+        reason="local_run_ended",
+        text="この端末に残る終了済みの実行ログです",
         loses="doctor が遡れる履歴",
         shape=re.compile(rf"({SAFE})/({TS}-{SAFE})\Z"),
         directory=True,

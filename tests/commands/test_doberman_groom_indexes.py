@@ -16,7 +16,10 @@ from doggies.utils.object_id import new_id
 def run(project, command, *args):
     result = CliRunner().invoke(cli, ["doberman", command, "--json", *args, "--", str(project)])
     assert result.exit_code in (0, 1), (result.exception, result.output)
-    return json.loads(result.output.splitlines()[-1])["payload"]
+    payload = json.loads(result.output.splitlines()[-1])["payload"]
+    if "candidates" in payload:  # 終了済みの端末内ログ（規則 4）は実行直後でも候補に出る（#571）。旧目次だけを見る
+        payload["candidates"] = [item for item in payload["candidates"] if item["rule"] != 4]
+    return payload
 
 
 @pytest.fixture
