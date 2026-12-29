@@ -72,6 +72,8 @@ describe("候補の段（#3209 AC-1 / AC-2 / AC-6）", () => {
     expect(screen.getByText("実行ログ husky · 2026-09-20 09:00")).toBeTruthy()
     // CLI の日本語（reason_text / loses / notice）は出さない。
     expect(document.body.textContent).not.toMatch(/CLI の/)
+    // 実行ログに件数の保護は無い（Issue #571 AC-5）。
+    expect(document.body.textContent).not.toMatch(/直近\s*20\s*件|新しい\s*20\s*件/)
     for (const box of screen.getAllByRole("checkbox")) expect(box.getAttribute("aria-checked")).toBe("false")
     expect(screen.getByText("選択: 0 件・0 B")).toBeTruthy()
     expect(next().disabled).toBe(true)
@@ -434,7 +436,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
   const group = (name: string) => screen.getByRole("group", { name })
   const trigger = (name: string) => within(group(name)).getByRole("button") as HTMLButtonElement
   const MIXED = "合成前の録音です（onsite.wav・remote.wav）"
-  const LOGS = "この端末で30日以上前に実行し、直近20件に含まれないログです"
+  const LOGS = "この端末に残る終了済みの実行ログです"
   const OLD_AUDIO = "会議の録音です（合成済み・取り込んだ録音）"
   const CONVERSATIONS = "30日以上使っていない会話の会話用フォルダです"
 
