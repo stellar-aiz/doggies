@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 from doggies.commands import conversation_history
-from doggies.commands.doberman import context_files, context_proposals
+from doggies.commands.doberman import context_proposals
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 
@@ -128,14 +128,14 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
 
     - ``first``: 議事録だけがあり、基本文脈は未作成（既存の議事録から作る）
     - ``due``: 基本文脈に本文があり、判断していない議事録が 1 件ある（納期は検討中・担当者は決定）
-    - ``pending``・``both``・``disabled``・``stopped_today``・``recently_checked``: Issue #312 より前の版が残した
-      返事待ちの更新案（``both`` は整理案も）がある。古い案は反映せず、新着の議事録だけを対象にする
+    - ``both``: ``due`` に加えて、整理案が返事待ちになっている（返事を待たずに自動反映の対象になる）
+    - ``disabled``・``stopped_today``・``recently_checked``: ``due`` と同じ資料で、自動整備の判定を省く
     - ``tidy``: 文字数上限を超える基本文脈で、新しい議事録は無い
     - ``failure``: 直近の一括整備に失敗が残っている（自動整備は無効）
     """
     scenarios = {}
     restore = ("disabled", "stopped_today", "recently_checked")
-    for scenario in ("first", "due", "pending", "both", "failure", "tidy", *restore):
+    for scenario in ("first", "due", "both", "failure", "tidy", *restore):
         name = f"key-context-{scenario}"
         project = home / "projects" / name
         folder = project / MINUTES_RELDIR
@@ -170,11 +170,10 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         context.mkdir()
         for file, text in _FILLED_CONTEXT.items():
             (context / file).write_text(text, encoding="utf-8")
-        if scenario == "due":
-            context_proposals.plan(project)  # 既存の議事録を判断済みの基準にする
-        else:
-            _seed_legacy_update_request(project, with_tidy=scenario == "both")
-            _seed_skipped_check(project, scenario)
+        context_proposals.plan(project)  # 既存の議事録を判断済みの基準にする
+        if scenario == "both":
+            _seed_tidy_request(project)
+        _seed_skipped_check(project, scenario)
         (folder / "20261109_1000_new.md").write_text(
             "# 新着の議事録\n納期を6月末へ延ばす案を検討した（結論は次回）。\n田中氏が担当に就くことを決定した。\n",
             encoding="utf-8",
@@ -183,7 +182,7 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
 
 
 def _seed_skipped_check(project: Path, reason: str) -> None:
-    """#322 新しい提案を判定しない案件にも、前回の未回答案がある。"""
+    """#322 自動整備の判定を省く案件の、設定・台帳・確認の記録。"""
     root = project / ".doggies"
     now = datetime.now().astimezone().isoformat()
     if reason == "disabled":
@@ -191,62 +190,13 @@ def _seed_skipped_check(project: Path, reason: str) -> None:
         document = {"doberman": {"auto_patrol": False}}
     elif reason == "stopped_today":
         path = root / "doberman/patrol.json"
-        document = {"format": 1, "last": {"targets": {}, "outcome": "stopped_by_user", "stopped_at": now}}
+        document = {"format": 1, "last": {"targets": {}, "outcome": "stopped_by_user", "auto_stopped_at": now}}
     elif reason == "recently_checked":
         path = root / "doberman/patrol-check.json"
         document = {"format": 1, "reason": "not_yet", "checked_at": now}
     else:
         return
     path.write_text(json.dumps(document) + "\n", encoding="utf-8")
-
-
-def _seed_legacy_update_request(project: Path, *, with_tidy: bool) -> None:
-    """Issue #312 より前の版が残した、返事待ちの更新案（台帳・会話・発言の記録）を再現する。
-
-    今の doggies はこの形を作らないので、当時の台帳の形をそのまま書く。古い案の対象は既存の議事録で、案の全文は
-    今の本文と違う（反映されたら見分けられる）。
-    """
-    key, turn = f"sk1-{'a' * 32}", f"tk1-{'a' * 32}"
-    [old] = context_proposals.minutes_ledger.current_bodies(project)
-    before = context_files.operate(project, command="read", path="charter.md")
-    change = {"expected": before["version"], "text": "# 方針\n古い更新案の全文（反映しない）。\n"}
-    state = {
-        "considered": {},
-        "pending": {
-            "chat_key": key,
-            "minutes": [{"path": old.path, "sha256": old.sha256, "kind": "new"}],
-            "changes": {"charter.md": change},
-            "history": None,
-            "turn_key": turn,
-        },
-        "chats": {key: {"changes": {}, "history": None, "no_change": False, "stage_failed": False}},
-        "arrivals": {"proposal": {"chat_key": key, "launched": True}},
-    }
-    path = project / context_proposals.DIRECTORY / context_proposals.NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
-    conversation_history.write_record(
-        project,
-        "doberman",
-        key,
-        {"title": "議事録からの更新案", "backend": "claude", "session_id": None, "client_id": None},
-    )
-    conversation_history.append_turn(
-        project,
-        "doberman",
-        key,
-        {
-            "run_id": turn,
-            "at": conversation_history.now(),
-            "outcome": "completed",
-            "prompt": "未確認の議事録から、基本文脈の更新案を作ってください。",
-            "reply": "議事録に基づく更新案です。\n\n## charter.md\n# 方針\n古い更新案の全文（反映しない）。\n",
-            "key_context_changed": False,
-            "memory_changed": False,
-        },
-    )
-    if with_tidy:
-        _seed_tidy_request(project)
 
 
 def seed(home: Path) -> Path:
