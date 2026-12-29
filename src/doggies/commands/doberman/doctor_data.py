@@ -41,10 +41,8 @@ Excel のシート・範囲の結果の読み方は ``document_read``、Issue #3
 残る。
 
 会話で指定された資料の読み取り（Issue #304、全階層と Excel の範囲は Issue #341）: 文脈メンテの ``document_read`` が
-読んだ 1 件は ``context_document_read`` に出る（Issue #341 より前の実行は ``context_data_read`` で、道具の名前は
-``data_read``。古い RunLog を読むために同じ語彙を元の名前で残す）。project からの相対パス（``file``）・読み方
-（``operation``: ``excerpt`` は抜粋、``sheets`` は Excel のシートの一覧、``range`` は Excel の範囲。以前の実行には
-無く、抜粋）・形式・結果（``outcome``: ``ok`` か理由の名前。``excerpt`` の ``problem`` のほか、ファイルが無い
+読んだ 1 件は ``context_document_read`` に出る。project からの相対パス（``file``）・読み方（``operation`` は
+``excerpt``・``sheets``・``range``）・形式・結果（``outcome`` は ``ok`` か理由の名前）が出る。読めなかった場合は
 ``not_found``、文字が 1 字も取れなかった ``no_text``、Excel でシートが無い ``sheet_not_found``・グラフだけのシート
 ``not_a_worksheet``）が出る。本文・セルの値・式・シート名は出さない。読めなかったのは資料の状態なので失敗に数えない。
 
@@ -58,14 +56,13 @@ Excel のシート・範囲の結果の読み方は ``document_read``、Issue #3
   読めたか（``basis``: 最後までなら ``read``、字数の上限で止まったら ``partial`` で、会話は続きを ``start`` で読み直す）
 
 読む前に拒んだものは ``context_tool_rejected`` の ``tool`` が ``document_read`` で、``reason`` は場所なら
-``path_outside_project``（絶対パス・ドライブの指定・``.``・``..``・空の成分。以前の実行は ``2_Data/`` の外も含む
-``path_outside_data``）・``not_a_file``（フォルダ）・``unsafe_entry``（途中か末尾のリンク・ハードリンク・
+``path_outside_project``（絶対パス・ドライブの指定・``.``・``..``・空の成分）・``not_a_file``（フォルダ）・``unsafe_entry``（途中か末尾のリンク・ハードリンク・
 通常ファイルでない）、指定の誤りなら ``excel_only``（Excel でないファイルへのシート・範囲の指定）・``sheet_required``・
 ``range_required``・``invalid_range``（A1 形式でない）・``invalid_start``（続きの開始が範囲の外）・``range_too_large``
 （1,000 セルを超える。ファイルは開いていない）・``invalid_params``。指定の誤りは会話に直し方を返している。
 
 基本文脈の字数（#3677）: ``key_context_size`` に、数えたファイルの名前（``files``）と同じ順の字数（``chars``）、合計
-（``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
+（``total``）、文字数上限（``limit``）、上限との関係（``state``: ``over``・``within``）、
 読めなかったファイル（``unreadable``。合計に含めず、名前だけ残す）を出す。会話では毎ターン残り、
 最初のターンか（``turn``: ``first``・``continued``）と、整理の手順を前置したか
 （``procedure``: ``tidy``・``none``）も出す。
@@ -127,8 +124,7 @@ VOCABULARY["data_tag_budget_reached"] = (
     (),
     False,
 )
-# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。data_tag_reused の source が legacy は #78 より前の版
-# だけで、以前のファイルごとのタグ（.doggies/doberman/data-tags/）から行を作り、LLM に聞いていない（今は読まない）。
+# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。
 # 抜粋（#3502）: purpose が ask は LLM に渡す資料、basis はこの実行で知った根拠の無い値（bury が判断に使った値）に
 # 概要の根拠を足すためだけ（LLM は呼ばない。読む量の上限に数える）。basis は概要の根拠の名前（read・partial は抜粋を
 # 途中で切った・name_only は中身を読めず名前と大きさだけ・unopened は開けなかった）。outcome の no_text_layer は、
@@ -207,8 +203,7 @@ VOCABULARY["data_tag_failed"] = (("reason", "detail"), (*TAG_FAILED_NUMBERS, "in
 # unread はフォルダの読めていない件数（件数から read・partial を引いたもの。開けなかったファイルも TAG.md の行に
 # 載り、LLM が答えられず行の無いファイルも数える、#3502）。
 # 名前の空白を詰めて書いた行・例（#3534）は作り直しの対象（incomplete）で、行の種類・概要は引き継ぐ（詰めた行は
-# 名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。rows_reused は #78 より前の版のログだけに出る
-# （以前のファイルごとのタグから作った行の数）。
+# 名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。
 VOCABULARY["data_folder_tag_started"] = ((), ("input_bytes", "definition_bytes"), ("folder",), False)
 VOCABULARY["data_folder_tag_failed"] = (("reason", "detail"), TAG_FAILED_NUMBERS, ("folder",), True)
 VOCABULARY["data_llm_deferred"] = (("kind", "reason"), (), ("file",), False)
@@ -217,7 +212,6 @@ VOCABULARY["data_folder_tagged"] = (
     (
         "rows_kept",
         "rows_new",
-        "rows_reused",
         "waiting",
         "unread",
         "bundles",
@@ -248,8 +242,7 @@ VOCABULARY["data_bundle_tag_failed"] = (
 )
 VOCABULARY["data_tag_backed_up"] = (("reason",), (), ("folder", "file"), False)
 VOCABULARY["data_tag_changed"] = (("reason",), (), ("file",), False)
-# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（#3502）。reused は #78 より前の版のログだけに出る（以前の
-# ファイルごとのタグから作った行の数）。images_sent は画像を載せて
+# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（#3502）。images_sent は画像を載せて
 # 答えを得た件数、images_dropped は画像を作ったが載せられず名前だけで聞いた件数（image_unsupported・image_rejected）、
 # images_retried は画像を渡す前に名前だけで書いた行（理由が no_text_layer の PDF・unsupported_format の画像）を
 # 1 回だけ聞き直した件数（#3560。そのフォルダは整備の要るものに数える）。
@@ -260,7 +253,6 @@ VOCABULARY["data_tag_settled"] = (
         "examined_bytes",
         "processed",
         "written",
-        "reused",
         "changed",
         "failed",
         "unprocessed",
@@ -273,15 +265,6 @@ VOCABULARY["data_tag_settled"] = (
         "images_dropped",
         "images_retried",
     ),
-    (),
-    False,
-)
-# データの目録の点検。bytes と pages は旧目次の実行だけ。
-# 以前の形の目次は消さず、目次とも扱わない（#20。2_Data の中にあれば普通のデータ）。
-VOCABULARY["data_index_scanned"] = ((), ("listed", "with_summary", "topics"), (), False)
-VOCABULARY["data_index_written"] = (
-    ("outcome", "reason"),
-    ("listed", "pages", "bytes", "errno", "winerror"),
     (),
     False,
 )
@@ -306,10 +289,9 @@ VOCABULARY["context_document_read"] = (
     (),
     False,
 )
-VOCABULARY["context_data_read"] = VOCABULARY["context_document_read"]  # Issue #341 より前の実行
 VOCABULARY["key_context_size"] = (
     ("state", "turn", "procedure"),
-    ("chars", "total", "limit", "line"),
+    ("chars", "total", "limit"),
     ("files", "unreadable"),
     False,
 )
@@ -379,4 +361,4 @@ RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
         "maintenance_seeded",
         "maintenance_seed_skipped",
     )
-} | {event: ("", ("file",)) for event in ("context_document_read", "context_data_read")}
+} | {"context_document_read": ("", ("file",))}

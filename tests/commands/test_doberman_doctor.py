@@ -312,11 +312,11 @@ def test_backend_connect_failure_is_shown_with_cause_without_stderr_body(tmp_pat
 
 def test_sniff_shows_counts_to_tidy_and_failure_to_count(tmp_path):
     """#3208・#3399: sniff の未整備の件数は失敗に数えず、数えられなかった対象は理由の名前つきで失敗に数える。"""
-    counts = {"target": "minutes", "incomplete": 3, "complete": 1, "unsupported": 0, "index": "stale", "movable": 2}
+    counts = {"target": "minutes", "incomplete": 3, "complete": 1, "index": "stale", "movable": 2}
     events = [("minutes_status", {"new": 0, "revised": 0}), ("minutes_sniffed", counts)]
     counted = _run(tmp_path, "sniff", events=events)
     report = doctor.inspect_run(tmp_path, counted)
-    assert (report["run_kind"], report["run_kind_evidence"]) == ("sniff", "sniff_events")
+    assert report["run_kind"] == "sniff"
     assert {"event": "minutes_sniffed", **counts} in report["events"]
     assert not report["failures"]
 
@@ -363,21 +363,23 @@ def test_minutes_bury_and_data_events_show_paths_from_the_project(tmp_path):
     assert next(e for e in events if e["event"] == "data_tag_gone")["files"] == ["2_Data/旧/売上.xlsx"]  # .. は写さない
 
 
-def test_runs_before_issue78_with_old_per_file_tags_are_still_read(tmp_path):
-    """#78 AC-8: 以前のファイルごとのタグを使った版のログ（source が legacy・rows_reused・reused）も読める。"""
-    run = _run(
-        tmp_path,
-        "patrol",
-        events=[
-            ("data_tag_reused", {"file": "A社/売上.xlsx", "source": "legacy"}),
-            ("data_folder_tagged", {"folder": "A社/", "outcome": "written", "listing": "lines", "rows_reused": 2}),
-            ("data_tag_settled", {"budget": None, "halted": None, "written": 1, "reused": 2}),
-        ],
-    )
-    events = doctor.inspect_run(tmp_path, run)["events"]
-    assert {"event": "data_tag_reused", "source": "legacy", "file": "2_Data/A社/売上.xlsx"} in events
-    assert next(e for e in events if e["event"] == "data_folder_tagged")["rows_reused"] == 2
-    assert next(e for e in events if e["event"] == "data_tag_settled")["reused"] == 2
+def test_doctor_ignores_retired_events_and_fields():
+    events = [
+        {"event": "free_up_planned", "payload": {"candidates": 5}},
+        {"event": "groom_plan_save_failed", "payload": {}},
+        {"event": "sniff_status", "payload": {"target": "work"}},
+        {"event": "context_proposal_retired", "payload": {}},
+        {"event": "future_event", "payload": {}},
+        {"event": ["malformed"], "payload": {}},
+        {"event": "data_folder_tagged", "payload": {"rows_kept": 1, "rows_reused": 2}},
+        {"event": "data_tag_reused", "payload": {"source": "pending_loose_tag"}},
+    ]
+    assert doctor._inspect_events(events) == {
+        "events": [
+            {"event": "data_folder_tagged", "rows_kept": 1},
+            {"event": "data_tag_reused", "source": "pending_loose_tag"},
+        ]
+    }
 
 
 def test_stopped_patrol_is_interrupted_with_target_and_last_event(tmp_path):
@@ -415,91 +417,6 @@ def test_patrol_records_what_it_was_at_the_start(tmp_path):
     assert first["payload"] | {"target": "work", "role": "host", "mode": "apply"} == first["payload"]
 
 
-def test_patrol_run_made_before_the_rename_is_read_as_patrol_with_the_new_event_name(tmp_path):
-    """#3399 AC-12: 改名前の run_kind ``sniff`` と ``sniff_started`` が、``patrol`` と ``patrol_started`` で読める。"""
-    started = {"target": "work", "role": "host", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}
-    _run(tmp_path, "sniff", events=[("sniff_started", started)], summary={"status": "running"})
-    _, (item,) = _doctor(tmp_path)
-    assert item["run_kind"] == "patrol"
-    assert [e["event"] for e in item["events"]] == ["patrol_started"]
-    assert item["events"][0]["target"] == "work"
-
-
-def _renamed(run, old: str):
-    """改名前の版が作った実行フォルダの名前にする（中身はそのまま）。"""
-    match = doctor._RUN.fullmatch(run.name)
-    assert match is not None
-    kind = match[2]
-    renamed = run.with_name(run.name.replace(f"-{kind}", f"-{old}", 1))
-    assert renamed != run
-    run.rename(renamed)
-    return renamed
-
-
-def test_status_run_made_before_the_rename_is_read_as_sniff_with_events_by_target(tmp_path):
-    """#3399 AC-12: 改名前の ``status`` と ``sniff_status*`` を、``sniff`` と
-    ``{対象}_sniffed``・``{対象}_sniff_failed``
-    で読む。target が対象の名前でない古い行は旧名のまま読み、失敗の印も保つ。"""
-    run = _run(
-        tmp_path,
-        "sniff",
-        events=[
-            ("sniff_status", {"target": "minutes", "index": "current", "incomplete": 0}),
-            ("sniff_status_failed", {"target": "work", "reason": "PermissionError"}),
-            ("sniff_status_failed", {"target": "???", "reason": "OSError"}),
-        ],
-    )
-    run = _renamed(run, "status")
-    report = doctor.inspect_run(tmp_path, run)
-    assert report["run_kind"] == "sniff" and "run_kind_evidence" not in report
-    assert [e["event"] for e in report["events"]] == ["minutes_sniffed", "work_sniff_failed", "sniff_status_failed"]
-    assert report["failures"] == ["work_sniff_failed", "sniff_status_failed"]
-
-
-def test_sniff_folder_is_told_apart_by_its_events(tmp_path):
-    """#3399 AC-12: ``{時刻}-sniff`` は、改名前の整備（``sniff_started``）なら patrol、今の sniff なら sniff。"""
-    started = {"target": "work", "role": "host", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}
-    old = _run(tmp_path, "sniff", events=[("sniff_started", started), ("work_bury_completed", {"moved": 1})])
-    report = doctor.inspect_run(tmp_path, old)
-    assert (report["run_kind"], report["run_kind_evidence"]) == ("patrol", "sniff_started")
-    assert [e["event"] for e in report["events"]] == ["patrol_started", "work_bury_completed"]
-    new = _run(tmp_path, "sniff", events=[("minutes_status", {"new": 1, "revised": 0})])
-    report = doctor.inspect_run(tmp_path, new)
-    assert (report["run_kind"], report["run_kind_evidence"]) == ("sniff", "sniff_events")
-
-
-def test_sniff_folder_falls_to_patrol_when_it_cannot_be_told_apart(tmp_path):
-    """#3399: 手がかりが無い・events が無い・壊れているときは patrol に倒し、根拠を残す。"""
-    # #3257 より前の整備は sniff_started を残さない
-    plain = _run(tmp_path, "sniff", events=[("minutes_index_scanned", {"scanned": 1, "listed": 1})])
-    missing = _run(tmp_path, "sniff")
-    (missing / "events.jsonl").unlink(missing_ok=True)
-    broken = _run(tmp_path, "sniff", events=[("minutes_status", {"new": 0, "revised": 0})])
-    (broken / "events.jsonl").write_text("{壊れた行\n", encoding="utf-8")
-    found = {
-        run: (report["run_kind"], report["run_kind_evidence"])
-        for run in (plain, missing, broken)
-        for report in [doctor.inspect_run(tmp_path, run)]
-    }
-    assert found == {
-        plain: ("patrol", "no_sniff_marker"),
-        missing: ("patrol", "events_missing"),
-        broken: ("patrol", "events_unreadable"),
-    }
-    assert doctor.inspect_run(tmp_path, broken)["log_error"] == "doberman_log_invalid_json"
-
-
-def test_old_patrol_without_failures_is_not_hidden_but_quiet_sniff_is(tmp_path):
-    """#3399: 失敗の無い sniff は報告から外す。失敗の無い改名前の整備（``{時刻}-sniff``）は外さない。"""
-    started = {"target": "minutes", "role": "host", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}
-    old = _run(tmp_path, "sniff", events=[("sniff_started", started)])
-    _run(tmp_path, "sniff", events=[("minutes_status", {"new": 0, "revised": 0})])
-    legacy_status = _renamed(_run(tmp_path, "sniff", events=[("minutes_status", {"new": 0, "revised": 0})]), "status")
-    code, runs = _doctor(tmp_path, "--limit", "10")
-    assert [(item["run"], item["run_kind"]) for item in runs] == [(old.name, "patrol")]
-    assert code == 0 and legacy_status.name not in json.dumps(runs)
-
-
 def test_new_sniff_never_writes_the_old_patrol_start_event(tmp_path):
     """#3399: 今の sniff は ``sniff_started``・``patrol_started`` を出さず、doctor は sniff と見分ける。"""
     (tmp_path / "1_Communication/Minutes").mkdir(parents=True)
@@ -512,48 +429,13 @@ def test_new_sniff_never_writes_the_old_patrol_start_event(tmp_path):
         names = [json.loads(line)["event"] for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         assert "sniff_started" not in names and "patrol_started" not in names
         report = doctor.inspect_run(tmp_path, run)
-        assert (report["run_kind"], report["run_kind_evidence"]) == ("sniff", "sniff_events")
+        assert report["run_kind"] == "sniff"
 
 
-def test_runs_made_before_the_rename_are_still_read_under_the_new_name(tmp_path):
-    """AC-12: 改名前の run_kind のディレクトリを、doctor が黙って落とさない（#3399）。"""
-    legacy = {
-        "list-turns": "list-chats",
-        "delete-conversation": "delete-chat",
-        "free-up": "groom",
-        "status": "sniff",
-    }
-    assert legacy == doctor._LEGACY_RUN_KINDS
-    assert "sniff" in doctor._RUN_KINDS and "status" not in doctor._RUN_KINDS
-    expected = {}
-    for old, new in legacy.items():
-        # sniff は失敗のある実行だけが報告に出るので、どの実行にも失敗を 1 つ持たせる
-        run = _run(tmp_path, new, events=[("ledger_unreadable", {"files": ["x.md"]})])
-        renamed = _renamed(run, old)
-        expected[renamed.name] = new
-    _, runs = _doctor(tmp_path, "--limit", "10")
-    assert {item["run"]: item["run_kind"] for item in runs} == expected
-
-
-def test_groom_run_made_before_the_rename_is_read_with_events_under_the_new_names(tmp_path):
-    """AC-12（groom）: 改名前の ``free-up`` の RunLog を、旧イベント ``free_up_*`` ごと新しい名前で読む（#3399）。"""
-    run = _run(
-        tmp_path,
-        "groom",
-        events=[
-            ("free_up_planned", {"candidates": 2, "total_bytes": 30}),
-            ("free_up_deleted", {"id": "r3:20260101-000000:audio.wav", "rule": 3, "size_bytes": 10}),
-            ("free_up_refused", {"reason": "plan_missing"}),
-        ],
-    )
-    run.rename(run.with_name(run.name.replace("-groom", "-free-up")))
-    code, (item,) = _doctor(tmp_path)
-    assert item["run_kind"] == "groom"
-    assert [e["event"] for e in item["events"]] == ["groom_planned", "groom_deleted", "groom_refused"]
-    assert item["events"][1]["size_bytes"] == 10
-    assert code == 1
-    assert "groom_refused" in item["failures"]
-    assert not any("free_up" in name for name in item["failures"])
+def test_retired_run_kind_is_ignored(tmp_path):
+    retired = _run(tmp_path, "free-up", events=[("free_up_planned", {"candidates": 5})])
+    assert retired.is_dir()
+    assert _doctor(tmp_path)[1] == []
 
 
 def test_groom_run_with_new_events_is_read_as_is(tmp_path):
@@ -561,29 +443,6 @@ def test_groom_run_with_new_events_is_read_as_is(tmp_path):
     _run(tmp_path, "groom", events=[("groom_planned", {"candidates": 1, "total_bytes": 5})])
     code, (item,) = _doctor(tmp_path)
     assert (code, item["run_kind"], [e["event"] for e in item["events"]]) == (0, "groom", ["groom_planned"])
-
-
-def test_groom_run_from_before_the_plan_was_dropped_is_still_read(tmp_path):
-    """Issue #350 AC-9: 一覧 plan.json があった版の groom_plan_save_failed（#3455）も、未知の語彙にせず読む。"""
-    _run(
-        tmp_path,
-        "groom",
-        events=[
-            (
-                "groom_plan_save_failed",
-                {"reason": "plan_in_use", "errno": 13, "winerror": 32, "file": "plan.json", "candidates": 4},
-            )
-        ],
-    )
-    code, (item,) = _doctor(tmp_path)
-    (event,) = item["events"]
-    assert (event["event"], event["reason"], event["winerror"], event["file"]) == (
-        "groom_plan_save_failed",
-        "plan_in_use",
-        32,
-        "plan.json",
-    )
-    assert code == 1 and item["failures"] == ["groom_plan_save_failed"]
 
 
 def test_groom_run_with_failed_units_names_them(tmp_path):
@@ -600,15 +459,6 @@ def test_groom_run_with_failed_units_names_them(tmp_path):
     planned = next(e for e in item["events"] if e["event"] == "groom_planned")
     assert planned["failed_units"] == ["logs"]
     assert code == 1 and item["failures"] == ["groom_scan_failed"]
-
-
-def test_legacy_events_map_onto_the_vocabulary_and_failures_use_the_new_name():
-    """旧イベントの読み替え表は、語彙に在る名前だけを指す。失敗の名前も新名になる。"""
-    assert set(doctor._LEGACY_EVENTS.values()) <= set(doctor._VOCABULARY)
-    assert not set(doctor._LEGACY_EVENTS) & set(doctor._VOCABULARY)
-    report = doctor._inspect_events([{"event": "free_up_delete_failed", "payload": {"id": "r3:x", "rule": 3}}])
-    assert [e["event"] for e in report["events"]] == ["groom_delete_failed"]
-    assert doctor._failures(report) == ["groom_delete_failed"]
 
 
 def test_groom_delete_failed_keeps_the_stage_entry_and_os_numbers():
@@ -632,26 +482,6 @@ def test_groom_delete_failed_keeps_the_stage_entry_and_os_numbers():
         "winerror": 5,  # パスは doctor では名前だけ
     }
     assert doctor._failures(report) == ["groom_delete_failed"]
-
-
-def test_old_failed_reasons_are_read_under_the_new_name_without_duplicates(tmp_path):
-    """#3399 AC-12: 改名前の summary の失敗理由を新名で読み、イベントから数えた失敗と 1 件 1 つの名前で並ぶ。"""
-    cases = [
-        ("groom", "free-up", "free_up_delete_failed", ("free_up_delete_failed", {"id": "r3:x", "rule": 3})),
-        ("groom", "free-up", "free_up_not_deleted", ("free_up_applied", {"not_deleted": 1})),
-    ]
-    expected = {"free_up_delete_failed": "groom_delete_failed"}
-    for number, (kind, old, reason, event) in enumerate(cases):
-        project = tmp_path / str(number)  # 同じ秒の実行フォルダが改名先とぶつからないように分ける
-        project.mkdir()
-        run = _run(project, kind, events=[event], summary={"status": "failed", "failed_reasons": [{"reason": reason}]})
-        report = doctor.inspect_run(project, _renamed(run, old))
-        new = expected.get(reason, "groom_not_deleted")
-        assert report["failed_reasons"] == [new]
-        assert report["failures"] == [new], report
-    # 表に無い名前は書かれたまま出す
-    run = _run(tmp_path, "groom", summary={"status": "failed", "failed_reasons": [{"reason": "plan_missing"}]})
-    assert doctor.inspect_run(tmp_path, run)["failures"] == ["plan_missing"]
 
 
 _WORK_BURY_EVENTS = [
@@ -692,7 +522,7 @@ def test_work_bury_events_are_read_with_paths_under_3_work_and_failures_named(tm
 def test_old_task_names_are_not_read_as_work_events():
     """#3482: 改名前の ``task_*`` は読み替えない（互換を持たない）。語彙にも読み替え表にも無い。"""
     old = ("task_buried", "task_bury_failed", "task_tagged", "task_index_written", "task_move_failed", "task_moved")
-    assert not set(old) & (set(doctor._VOCABULARY) | set(doctor._LEGACY_EVENTS))
+    assert not set(old) & set(doctor._VOCABULARY)
 
 
 def test_terminal_screen_run_shows_child_lifecycle_without_argv_or_paths(tmp_path):

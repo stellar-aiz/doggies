@@ -11,7 +11,6 @@ from jsonschema import Draft202012Validator
 from doggies.domain.common.index_evidence import Invalid
 
 _MARK = "<!-- doggies:index:3 -->"
-_LEGACY = "<!-- doggies:index:2 -->"
 _STRING = {"type": "string"}
 
 
@@ -86,12 +85,8 @@ class Plan:
         ).encode()
 
     @staticmethod
-    def format_of(guide: bytes | None) -> str:
-        if guide and guide.startswith(_MARK.encode()):
-            return "current"
-        if guide and _LEGACY.encode() in guide:
-            return "legacy"
-        return "other"
+    def is_current(guide: bytes) -> bool:
+        return guide.startswith(_MARK.encode())
 
     @staticmethod
     def checks(notes: str) -> tuple[str, ...]:
@@ -103,9 +98,9 @@ class Plan:
 
     @classmethod
     def restore(cls, guide: bytes) -> Plan:
+        if not cls.is_current(guide):
+            raise Invalid("invalid_guide")
         content = guide.decode()
-        if cls.format_of(guide) != "current":
-            raise Invalid("legacy_guide" if cls.format_of(guide) == "legacy" else "invalid_guide")
         try:
             data = json.loads(content.split("```json\n", 1)[1].split("\n```\n", 1)[0])
             data["scope"] = tuple(data["scope"])

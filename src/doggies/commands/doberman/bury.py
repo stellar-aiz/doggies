@@ -1,7 +1,7 @@
 """``patrol`` の bury の段で、``MAINTENANCE.md`` のフォルダ構成に従って議事録・データ・作業をしまう（#3393、#3574）。
 
 bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動作で、違うのは移動先の決め方だけである。対象フォルダ
-（``1_Communication/Minutes/``・``2_Data/``・``3_Work/``）の直下に ``MAINTENANCE.md``（``maintenance.py``）が
+（``minutes``・``data``・``work``）の ``.doggies/maintenance/{target}/MAINTENANCE.md`` が
 読めたとき、その対象では日付の規則の代わりに、どのフォルダへしまうかを LLM が 1 件ずつ選び（ツールの無い stage
 ``doberman-bury``。返せるのは一覧の名前か「決められない」だけ）、移動は機械が日付の移動と同じ部品（rename・関門・
 報告）で行う。利用者向けの言葉は「振り分け」。

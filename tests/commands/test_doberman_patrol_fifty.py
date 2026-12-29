@@ -237,11 +237,16 @@ def _snapshot(project: Path, target: str) -> dict[str, bytes]:
 # ---------------------------------------------------------------------------
 
 
+def _configure_layout(project: Path, target: str) -> None:
+    path = project / ".doggies/maintenance" / target / "MAINTENANCE.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(_LAYOUT, encoding="utf-8")
+
+
 @pytest.mark.parametrize("target", ["minutes", "data"])
 def test_ac3_judge_limit_caps_judgement_while_tagging_fifty(child, monkeypatch, target):
     _seed(child, target)
-    root = child / (_MINUTES if target == "minutes" else _DATA)
-    (root / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    _configure_layout(child, target)
     code, payload = _patrol(child, fake := _Fake(), monkeypatch, target, "--limit", "50", "--judge-limit", "20")
     assert code == 0, payload
     # データは、この実行で判断できる 20 件だけを移し、タグは移した先のフォルダに 1 件だけ書く（#3501・Issue #90）
@@ -260,7 +265,7 @@ def test_ac3_judge_limit_caps_judgement_while_tagging_fifty(child, monkeypatch, 
 def test_without_judge_limit_judgement_follows_limit_as_before(child, monkeypatch):
     """``--judge-limit`` を付けなければ、判断の上限は今までどおり ``--limit`` と同じ。"""
     _seed(child, "minutes")
-    (child / _MINUTES / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    _configure_layout(child, "minutes")
     code, payload = _patrol(child, fake := _Fake(), monkeypatch, "minutes", "--limit", "30")
     assert code == 0, payload
     assert (payload["tag"]["processed"], payload["bury"]["judge"]["limit"], fake.judged) == (30, 30, 30)
@@ -269,7 +274,7 @@ def test_without_judge_limit_judgement_follows_limit_as_before(child, monkeypatc
 
 def test_judge_limit_zero_tags_without_judging(child, monkeypatch):
     _seed(child, "minutes")
-    (child / _MINUTES / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    _configure_layout(child, "minutes")
     code, payload = _patrol(child, fake := _Fake(), monkeypatch, "minutes", "--limit", "5", "--judge-limit", "0")
     assert code == 0, payload
     assert (payload["tag"]["processed"], payload["bury"]["judge"]["judged"], fake.judged) == (5, 0, 0)
@@ -295,7 +300,7 @@ def test_host_passes_judge_limit_to_the_child_only_when_given(tmp_path, monkeypa
 def test_judge_limit_alone_wakes_the_child_for_judgement(tmp_path, monkeypatch):
     """``--limit 0`` でも ``--judge-limit`` があれば、MAINTENANCE.md の判断のために子を起こす。"""
     _seed(tmp_path, "minutes")
-    (tmp_path / _MINUTES / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
+    _configure_layout(tmp_path, "minutes")
     calls: list[list[str]] = []
     monkeypatch.setattr(confinement, "reexec_confined", lambda argv, **_k: calls.append(argv) or 0)
     assert patrol.run_patrol(str(tmp_path), target="minutes", limit=0, judge_limit=3) == 0

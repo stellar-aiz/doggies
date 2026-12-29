@@ -1043,7 +1043,6 @@
   "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません": "This name is reserved by Doggies. Names starting with a dot or _, 4- or 6-digit numbers, Routine, ChatAttachments, MAINTENANCE.md, TAG.md and Windows device names are not allowed",
   "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります": "Two folders have the same name (including names that differ only in case)",
   "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください": "There are two MAINTENANCE.md files whose names differ only in case. Keep only one",
-  "同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください": "There are two MAINTENANCE.md files for this target, one under .doggies/maintenance/ and one directly in the target folder. Keep only one",
   "リンク・フォルダなど、普通のファイルではありません": "It is not a regular file (for example, a link or a folder)",
   "整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。": "Doberman cannot tidy up these items because it cannot use the organization rules in MAINTENANCE.md.",
   "MAINTENANCE.md を直してから、パネルを開き直してください。": "Fix MAINTENANCE.md, then reopen this panel.",
