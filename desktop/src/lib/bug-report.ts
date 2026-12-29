@@ -10,14 +10,15 @@ export type Report = {
     dependencies: Record<string, boolean>
     runs: Array<{ dog: string; run_kind?: string; status?: string; trace_frames?: unknown[] }>
   }
+  options?: Array<{ key: string; label: string }>
   digest: string
   path: string | null
 }
 
-export function prepareReport(project: string, digest?: string): Promise<Report> {
+export function prepareReport(project: string, digest?: string, run?: string): Promise<Report> {
   return spawnOneShot(
     REPO_ROOT,
-    ["doctor", "report", ...(digest ? ["--confirm", digest] : []), "--", project],
+    ["doctor", "report", ...(run ? ["--run", run] : []), ...(digest ? ["--confirm", digest] : []), "--", project],
     "診断情報を取得できませんでした",
     (envelope) => envelope.event === "report_preview" || envelope.event === "report_created"
       ? { value: envelope.payload } : undefined,

@@ -2229,11 +2229,12 @@ def doctor() -> None:
 @doctor.command("report")
 @click.argument("project", type=click.Path(path_type=Path))
 @click.option("--confirm", help="確認した内容の照合値。内容が一致した場合のみ ZIP を作成する。")
-def doctor_report(project: Path, confirm: str | None) -> None:
+@click.option("--run", help="確認画面の候補から優先する実行のキーを指定する。")
+def doctor_report(project: Path, confirm: str | None, run: str | None) -> None:
     """指定した案件の不具合報告に添える診断情報を確認する。送信はしない。"""
     from doggies.commands.doctor_report import report
 
-    report(project, confirm)
+    report(project, confirm, run)
 
 
 @doctor.command("env")

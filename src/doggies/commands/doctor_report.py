@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from datetime import datetime
@@ -138,16 +139,43 @@ def _include_events(result: dict, run: Path, allowed_stages: set[str], models: s
             result["reason"] = reason
 
 
-def diagnostics(project: Path) -> dict[str, Any]:
-    """固定項目と各犬の直近 3 回だけ。利用者の設定名やモデルの自由入力値は許可しない。"""
+def _choices(project: Path) -> dict[str, Path]:
+    """選択値は列挙済みの案件内の実行にだけ対応させ、入力をパスに使わない。"""
+    return {
+        hashlib.sha256(str(run).encode("utf-8", "surrogatepass")).hexdigest(): run
+        for dog in _DOGS
+        for run in sorted(project_runs(project, dog), reverse=True)
+    }
+
+
+def _options(choices: dict[str, Path]) -> list[dict[str, str]]:
+    """端末での選択専用。全実行のログ本文を開かず、RunLog の命名規則から表示する。"""
+    options = []
+    for key, run in choices.items():
+        match = re.fullmatch(
+            r"([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})-([A-Za-z0-9._-]+)", run.name
+        )
+        if match:
+            year, month, day, hour, minute, second, operation = match.groups()
+            label = f"{run.parent.name} · {year}-{month}-{day} {hour}:{minute}:{second} · {operation}"
+            options.append({"key": key, "label": label})
+    return options
+
+
+def _diagnostics(project: Path, choices: dict[str, Path], selected: Path | None) -> dict[str, Any]:
+    """指定した実行を先頭にして各犬3件まで。提供項目は許可した値に限る。"""
     catalog = stages()
     models = {v for spec in catalog.values() for v in (spec.models.claude, spec.models.codex) if v}
     allowed_stages = set(catalog) | {name.partition("-")[2] for name in catalog} | set(_KINDS)
     runs = []
     for dog in _DOGS:
-        for run in sorted(project_runs(project, dog), reverse=True)[:3]:
+        candidates = [run for run in choices.values() if run.parent.name == dog]
+        candidates.sort(key=lambda run: run != selected)
+        for run in candidates[:3]:
             if info := _run_info(project, dog, run, allowed_stages, models):
                 runs.append(info)
+            elif run == selected:
+                raise click.ClickException("選択した実行に提供できる情報がありません。選び直してください。")
     return {
         "version": __version__,
         "os": sys.platform,
@@ -160,13 +188,16 @@ def diagnostics(project: Path) -> dict[str, Any]:
     }
 
 
-def report(project: Path, confirm: str | None) -> None:
+def report(project: Path, confirm: str | None, run: str | None = None) -> None:
     """表示した内容が変わっていない場合だけ ZIP を作成する。"""
     if is_confined() or not is_registered(project):
         raise click.ClickException("登録済みの案件を選び、端末から実行してください。")
-    data = diagnostics(project)
+    choices = _choices(project)
+    if run is not None and run not in choices:
+        raise click.ClickException("選択した実行が見つかりません。選び直してください。")
+    data = _diagnostics(project, choices, choices[run] if run else None)
     content = json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2).encode()
-    digest = hashlib.sha256(content).hexdigest()
+    digest = hashlib.sha256((run or "").encode() + content).hexdigest()
     path = None
     if confirm == digest:
         try:
@@ -176,4 +207,6 @@ def report(project: Path, confirm: str | None) -> None:
         except OSError as exc:
             raise click.ClickException(f"診断情報の ZIP を作成できませんでした（{type(exc).__name__}）。") from exc
     payload = {"diagnostics": data, "digest": digest, "path": str(path) if path else None}
+    if not path:
+        payload["options"] = _options(choices)
     write_utf8_line(sys.stdout, json.dumps(envelope("report_preview" if not path else "report_created", payload)))
