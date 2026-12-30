@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import wave
 
@@ -136,6 +137,38 @@ async def test_hung_child_is_forcibly_reaped_and_records_abnormal_exit(tmp_path,
     if os.name != "nt":
         with pytest.raises(ProcessLookupError):
             os.killpg(child.process.pid, 0)
+
+
+def test_failed_child_with_open_stdin_exits_without_abort(tmp_path):
+    """Issue #511 AC-5: 親が標準入力を開いたまま子の処理が失敗で終わっても、Python は強制終了しない。"""
+    script = """
+import sys
+from pathlib import Path
+from doggies.commands.shepherd import delayed_transcription as delayed
+
+async def fail(*_args):
+    raise RuntimeError('recognizer down')
+
+delayed._work = fail
+delayed.run_child(Path(sys.argv[1]), 'a' * 32, 8, 'parent-1')
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert process.stderr is not None
+        returncode = process.wait(timeout=30)  # 標準入力は開いたまま
+        stderr = process.stderr.read().decode("utf-8", errors="replace")
+    finally:
+        process.kill()
+        process.communicate()
+    assert "recognizer down" in stderr
+    assert returncode == 1, stderr  # 強制終了なら POSIX は -6（SIGABRT）、Windows は 0xC0000005 など
+    assert "Fatal Python error" not in stderr
 
 
 @pytest.mark.asyncio

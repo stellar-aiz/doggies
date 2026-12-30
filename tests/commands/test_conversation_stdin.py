@@ -44,7 +44,6 @@ asyncio.run(main())
 def test_stdin_commands_propagates_pipe_error(monkeypatch, fail_after_line):
     class BrokenPipe:
         def __init__(self):
-            self.buffer = self
             self.lines = [b'{"type":"prompt","text":"hello"}\n'] if fail_after_line else []
 
         def readline(self, _limit):
@@ -52,7 +51,7 @@ def test_stdin_commands_propagates_pipe_error(monkeypatch, fail_after_line):
                 return self.lines.pop(0)
             raise OSError("read failed")
 
-    monkeypatch.setattr(conversation_host.sys, "stdin", BrokenPipe())
+    monkeypatch.setattr(conversation_host, "_open_stdin", BrokenPipe)
 
     async def read():
         commands = conversation_host.stdin_commands()
@@ -65,12 +64,10 @@ def test_stdin_commands_propagates_pipe_error(monkeypatch, fail_after_line):
 
 
 def test_stdin_commands_reports_startup_error(monkeypatch):
-    class BrokenInput:
-        @property
-        def buffer(self):
-            raise OSError("pipe unavailable")
+    def broken_input():
+        raise OSError("pipe unavailable")
 
-    monkeypatch.setattr(conversation_host.sys, "stdin", BrokenInput())
+    monkeypatch.setattr(conversation_host, "_open_stdin", broken_input)
 
     async def read():
         with pytest.raises(OSError, match="pipe unavailable"):
@@ -112,10 +109,9 @@ asyncio.run(main())
 def test_integer_over_the_digit_limit_is_invalid_and_reading_continues(monkeypatch):
     """桁数の上限（既定 4300 桁）を超えた整数の行は invalid_json にして、次の行を読み続ける。"""
     import io
-    import types
 
     data = b'{"n": ' + b"9" * 5000 + b"}\n" + b'{"type":"stop"}\n'
-    monkeypatch.setattr(conversation_host.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(data)))
+    monkeypatch.setattr(conversation_host, "_open_stdin", lambda: io.BytesIO(data))
 
     async def collect():
         return [command async for command in conversation_host.stdin_commands()]
@@ -126,10 +122,9 @@ def test_integer_over_the_digit_limit_is_invalid_and_reading_continues(monkeypat
 def test_invalid_utf8_is_rejected_without_rewriting_the_prompt(monkeypatch):
     """不正な UTF-8 を含む行は置き換えて受け付けず invalid_json にし、次の行を読み続ける。"""
     import io
-    import types
 
     data = b'{"type":"prompt","text":"\xff"}\n' + b'{"type":"stop"}\n'
-    monkeypatch.setattr(conversation_host.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(data)))
+    monkeypatch.setattr(conversation_host, "_open_stdin", lambda: io.BytesIO(data))
 
     async def collect():
         return [command async for command in conversation_host.stdin_commands()]
