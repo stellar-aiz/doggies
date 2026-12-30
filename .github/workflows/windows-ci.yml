@@ -46,7 +46,11 @@ on:
       - "src/doggies/commands/husky/doctor.py"
       - "tests/commands/test_husky_chat.py"
       - "tests/commands/test_husky_doctor.py"
-      # 会話を閉じた後の終わり方（標準入力を読む daemon のスレッド、#3298）は Windows でだけ実測している。
+      # 標準入力の読み取りと、入力待ちのまま終了する子プロセスを検証する（#3298、#511）。
+      - "src/doggies/commands/conversation_host.py"
+      - "src/doggies/commands/shepherd/delayed_transcription.py"
+      - "tests/commands/test_conversation_stdin.py"
+      - "tests/commands/test_shepherd_delayed_transcription.py"
       - "src/doggies/commands/chat_shutdown.py"
       - "src/doggies/commands/doberman/chat.py"
       - "src/doggies/commands/conversation_screen.py"
@@ -116,7 +120,11 @@ on:
       - "src/doggies/commands/husky/doctor.py"
       - "tests/commands/test_husky_chat.py"
       - "tests/commands/test_husky_doctor.py"
-      # 会話を閉じた後の終わり方（標準入力を読む daemon のスレッド、#3298）は Windows でだけ実測している。
+      # 標準入力の読み取りと、入力待ちのまま終了する子プロセスを検証する（#3298、#511）。
+      - "src/doggies/commands/conversation_host.py"
+      - "src/doggies/commands/shepherd/delayed_transcription.py"
+      - "tests/commands/test_conversation_stdin.py"
+      - "tests/commands/test_shepherd_delayed_transcription.py"
       - "src/doggies/commands/chat_shutdown.py"
       - "src/doggies/commands/doberman/chat.py"
       - "src/doggies/commands/conversation_screen.py"
@@ -209,11 +217,11 @@ jobs:
       - name: pytest (uv-managed venv, #974)
         run: uv run --no-sync pytest tests/services/confinement/test_windows_tool_gate.py tests/services/confinement/test_windows_tool_gate_preparation.py -q -rs
       # Windows を使う理由: 継承された匿名 pipe の読み取りは macOS/Linux で再現できない（#2805）。
-      # 会話を閉じた後の終わり方（標準入力を開いたままの Fatal、#3298）も Windows でだけ実測している。
+      # 標準入力が開いたままでも、会話と先行認識の失敗時に強制終了しないことを確かめる（#511）。
       # 解消条件: Windows をサポート対象から外したとき。
       # test_doberman_chat.py はファイル全体を回さず、#3298 のテストだけを node id で選ぶ。全体では、リンクを
       # 作れる Windows で既存の test_records_reject_symlink_and_hardlink_aliases が落ちる（OSError を期待、実際は JournalError）。
-      - name: "Husky and Doberman real-pipe regression (#2805, #3298)"
+      - name: "会話と先行認識の標準入力・終了処理を実パイプで検証（#2805、#3298、#511）"
         run: >-
           uv run --no-sync pytest
           tests/commands/test_husky_chat.py
@@ -224,7 +232,9 @@ jobs:
           tests/commands/test_doberman_chat.py::test_failed_chat_does_not_reach_the_exit
           tests/commands/test_husky_chat_interactive.py
           tests/commands/test_doberman_chat_screen.py
-          -q -rs
+          tests/commands/test_conversation_stdin.py
+          tests/commands/test_shepherd_delayed_transcription.py::test_failed_child_with_open_stdin_exits_without_abort
+          -v -rs
       # Windows を使う理由: native の外側の wait・taskkill /T・Win32 の CPU / メモリ / スリープを除く時計は
       # macOS/Linux で再現できない（#2880 / #2954）。解消条件: Windows をサポート対象から外したとき。
       - name: Desktop dev observer and transcription host metrics (#2880, #2954)
