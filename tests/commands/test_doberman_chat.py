@@ -1058,11 +1058,12 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
 
 
 def test_failed_chat_process_keeps_a_nonzero_exit(tmp_path):
-    """#3298 AC-6: 会話が失敗で終わったら、今までどおり 0 以外で終わる。"""
+    """#3298 AC-6 / Issue #511: 失敗で終わった会話は、標準入力が開いていても、強制終了せず 0 以外で終わる。"""
     argv, _project, _key = _real_chat(tmp_path, "fail")
     closed = drive_real_chat(argv, keep_stdin_open=True)
 
-    assert closed.returncode != 0
+    assert closed.returncode == 1, closed.stderr  # 強制終了なら POSIX は -6（SIGABRT）、Windows は 0xC0000005 など
+    assert "Fatal Python error" not in closed.stderr
     assert "chat_ended" in closed.events
 
 

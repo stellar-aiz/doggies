@@ -495,7 +495,9 @@ async def _child(directory: Path, run_id: str, minutes: int) -> None:
 
     def read_input():
         try:
-            while line := sys.stdin.buffer.readline(8193):
+            # sys.stdin.buffer を待機中の daemon thread に読ませると、終了時に Python が abort する（Issue #511）。
+            control = open(sys.stdin.fileno(), "rb", closefd=False)
+            while line := control.readline(8193):
                 if len(line) > 8192:
                     break
                 loop.call_soon_threadsafe(deliver, json.loads(line))

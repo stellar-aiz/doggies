@@ -57,10 +57,14 @@ def exit_after_close() -> None:
     backend closed — that is, right after ``asyncio.run`` returned without error.
 
     Why skip interpreter shutdown: stdin is read by a daemon thread blocked in
-    ``readline`` (that reader stays, #2805). If the driver keeps stdin open, the
-    thread still holds the stdin buffer lock when the interpreter finalizes, and
-    CPython aborts with ``Fatal Python error: _enter_buffered_busy`` (exit code
-    0xFFFFFFFF / 0xC0000005 on Windows) although the conversation ended fine.
+    ``readline`` (that reader stays, #2805). When that thread read
+    ``sys.stdin.buffer`` and the driver kept stdin open, it still held the stdin
+    buffer lock when the interpreter finalized, and CPython aborted with
+    ``Fatal Python error: _enter_buffered_busy`` (exit code 0xFFFFFFFF /
+    0xC0000005 on Windows) although the conversation ended fine. The reader now
+    uses its own handle (``conversation_host._open_stdin``, Issue #511), so the
+    failed path also exits cleanly; this exit is kept so the normal path does
+    not change.
 
     What ``os._exit`` skips besides finalization: atexit callbacks. Measured at
     this point (#3298) there were three, none with work left: ``logging.shutdown``

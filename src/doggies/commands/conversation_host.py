@@ -682,6 +682,17 @@ def _read_stdin_lines(
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
 
+def _open_stdin() -> BinaryIO:
+    """標準入力を ``sys.stdin`` とは別の読み口で開く（Issue #511）。
+
+    待機中の daemon thread は読み口の lock を握り続ける。``sys.stdin.buffer`` を読ませると、
+    Python が終了時に ``sys.stdin`` を閉じるところで lock を取れず
+    ``Fatal Python error: _enter_buffered_busy`` で abort する。別の読み口なら Python は終了時に触らない。
+    fd は閉じない（``sys.stdin`` のもの）。
+    """
+    return open(sys.stdin.fileno(), "rb", closefd=False)
+
+
 async def stdin_commands() -> AsyncIterator[dict]:
     """stdin を daemon thread で読み、Windows の継承 pipe でも event loop を塞がない。
 
@@ -689,7 +700,7 @@ async def stdin_commands() -> AsyncIterator[dict]:
     """
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
-    stream = sys.stdin.buffer
+    stream = _open_stdin()
     threading.Thread(target=_read_stdin_lines, args=(stream, loop, queue), daemon=True, name="chat-stdin").start()
     while True:
         line = await queue.get()
