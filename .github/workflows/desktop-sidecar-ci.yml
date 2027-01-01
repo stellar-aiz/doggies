@@ -246,7 +246,9 @@ jobs:
           echo "$OUT"
           test "$CODE" -eq 2
           echo "$OUT" | grep -q '"reason": "approval_unavailable"'
-          test -d "$PROJECT_DIR/.doggies/logs/tool"
+          LOG_DIR="$(HOME="$HOME_DIR" "$GITHUB_WORKSPACE/${{ matrix.bin }}" project log-dir "$PROJECT_DIR" |
+            python -c 'import json, sys; print(json.load(sys.stdin)["payload"]["path"])')"
+          test -d "$LOG_DIR/tool"
       # #1478: 同梱物の存在を frozen バイナリ側から確認する。spec の同梱分岐は
       # vendor/ が無ければ静かにスキップする設計なので、ビルドが緑でも中身が欠けうる。
       # ランタイムが実際に引くパス（systap_binary_path）で assert して、その穴を塞ぐ。
